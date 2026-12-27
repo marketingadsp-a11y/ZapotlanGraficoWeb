@@ -6,6 +6,7 @@ export interface Article {
   content: string;
   summary: string;
   imageUrl: string;
+  imageUrls?: string[];
   videoUrl?: string;
   videoAspectRatio?: 'vertical' | 'horizontal';
   categories: string[];

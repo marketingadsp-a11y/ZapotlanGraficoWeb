@@ -47,15 +47,29 @@ interface WhapiMediaObject {
   height?: number;
 }
 
+interface WhapiAssociation {
+  type?: string;
+  target?: string;
+}
+
+interface WhapiAlbumMeta {
+  expectedImageCount?: number;
+  expectedVideoCount?: number;
+  caption?: string;
+}
+
 interface WhapiMessage {
   id?: string;
   from_me?: boolean;
   type?: string;
+  subtype?: string;
   chat_id?: string;
   timestamp?: number;
   source?: string;
   from?: string;
   from_name?: string;
+  association?: WhapiAssociation;
+  album?: WhapiAlbumMeta;
   text?: {
     body?: string;
     preview?: {
@@ -107,6 +121,19 @@ interface ProcessResult {
   articleUrl?: string;
   slug?: string;
   imageUploaded?: boolean;
+  imagesCount?: number;
+}
+
+const MAX_ALBUM_IMAGES = 15;
+const ALBUM_POLL_INTERVAL_MS = 1500;
+const ALBUM_MAX_POLLS = 6;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function makeFirestoreDocId(rawId: string): string {
+  return `wa_${String(rawId || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120)}`;
 }
 
 function parseCsvEnv(value?: string): string[] {
@@ -586,31 +613,153 @@ function toFirestoreStringArray(items: string[]) {
   };
 }
 
+async function fetchChatMessages(chatId: string, count = 40): Promise<WhapiMessage[]> {
+  const token = (process.env.WHAPI_API_TOKEN || "").trim();
+  if (!token || !chatId) return [];
+  try {
+    const res = await axios.get(
+      `${WHAPI_BASE_URL}/messages/list/${encodeURIComponent(chatId)}?count=${count}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+        },
+        timeout: 10000,
+      }
+    );
+    return Array.isArray(res.data?.messages) ? res.data.messages : [];
+  } catch (err: any) {
+    console.warn("[Whapi] Could not list chat messages for album:", err?.response?.status || err.message);
+    return [];
+  }
+}
+
+/**
+ * Waits briefly until all album images arrive in Whapi's message list,
+ * preferring the higher-resolution `hd_image` variant when present,
+ * and placing the captioned (lead) image first as the article cover.
+ */
+async function collectAlbumImages(
+  chatId: string,
+  albumId: string,
+  leadMsg: WhapiMessage
+): Promise<WhapiMediaObject[]> {
+  const buildFromList = (allMsgs: WhapiMessage[]): { images: WhapiMediaObject[]; expected: number } => {
+    const albumParent = allMsgs.find((m) => m.id === albumId && m.type === "album");
+    const expected = albumParent?.album?.expectedImageCount || 0;
+
+    // Map original photo id -> higher-res hd_image object when WhatsApp sent an HD variant.
+    const hdByTarget = new Map<string, WhapiMediaObject>();
+    for (const m of allMsgs) {
+      if (m.association?.type === "hd_image" && m.association.target && m.image) {
+        hdByTarget.set(m.association.target, m.image);
+      }
+    }
+
+    const mediaMsgs = allMsgs
+      .filter(
+        (m) =>
+          m.type === "image" &&
+          m.image &&
+          m.association?.type === "media_album" &&
+          m.association.target === albumId
+      )
+      .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+    // Ensure the lead message is always included even if Whapi lags indexing it.
+    if (leadMsg.id && leadMsg.image && !mediaMsgs.some((m) => m.id === leadMsg.id)) {
+      mediaMsgs.unshift(leadMsg);
+    }
+
+    // Put the lead (captioned) image first as cover, then the rest in order.
+    const ordered = [
+      ...mediaMsgs.filter((m) => m.id === leadMsg.id),
+      ...mediaMsgs.filter((m) => m.id !== leadMsg.id),
+    ].slice(0, MAX_ALBUM_IMAGES);
+
+    const seenIds = new Set<string>();
+    const images: WhapiMediaObject[] = [];
+    for (const m of ordered) {
+      if (!m.id || seenIds.has(m.id)) continue;
+      seenIds.add(m.id);
+      const preferred = hdByTarget.get(m.id) || m.image;
+      if (preferred) images.push(preferred);
+    }
+
+    return { images, expected };
+  };
+
+  let best: WhapiMediaObject[] = leadMsg.image ? [leadMsg.image] : [];
+  let lastCount = 0;
+  let stablePolls = 0;
+
+  for (let attempt = 0; attempt < ALBUM_MAX_POLLS; attempt++) {
+    const allMsgs = await fetchChatMessages(chatId, 40);
+    if (allMsgs.length === 0) break;
+
+    const { images, expected } = buildFromList(allMsgs);
+    if (images.length >= best.length) {
+      best = images;
+    }
+
+    if (expected > 0 && best.length >= Math.min(expected, MAX_ALBUM_IMAGES)) {
+      // Wait one brief beat if HD upgrades might still be arriving? Actually if we already have all expected photos, proceed right away.
+      break;
+    }
+
+    if (attempt > 0 && best.length === lastCount && best.length > 1) {
+      stablePolls++;
+      if (stablePolls >= 2) break;
+    } else {
+      stablePolls = 0;
+    }
+    lastCount = best.length;
+
+    if (attempt < ALBUM_MAX_POLLS - 1) {
+      await sleep(ALBUM_POLL_INTERVAL_MS);
+    }
+  }
+
+  return best;
+}
+
 async function saveArticleToFirestore(params: {
   article: FormattedArticle;
   slug: string;
   imageUrl: string;
+  imageUrls: string[];
   author: string;
   createdAtIso: string;
   whatsappMessageId: string;
   whatsappChatId: string;
   whatsappSender: string;
-}) {
+  documentId?: string;
+}): Promise<{ created: boolean; data?: any }> {
   const {
     article,
     slug,
     imageUrl,
+    imageUrls,
     author,
     createdAtIso,
     whatsappMessageId,
     whatsappChatId,
     whatsappSender,
+    documentId,
   } = params;
+
+  const extraImages = imageUrls.slice(1);
+  const contentWithGallery =
+    extraImages.length > 0
+      ? `${article.content.trim()}\n\n## Galería\n\n${extraImages
+          .map((url, idx) => `![Imagen ${idx + 2} de ${article.title}](${url})`)
+          .join("\n\n")}`
+      : article.content;
 
   const fields: Record<string, any> = {
     title: { stringValue: article.title },
     summary: { stringValue: article.summary },
-    content: { stringValue: article.content },
+    content: { stringValue: contentWithGallery },
     categories: toFirestoreStringArray(article.categories),
     subcategories: toFirestoreStringArray(article.subcategories),
     tags: toFirestoreStringArray(article.tags),
@@ -629,13 +778,29 @@ async function saveArticleToFirestore(params: {
     whatsappSender: { stringValue: whatsappSender },
   };
 
+  if (imageUrls.length > 0) {
+    fields.imageUrls = toFirestoreStringArray(imageUrls);
+  }
+
   if (article.videoUrl) {
     fields.videoUrl = { stringValue: article.videoUrl };
     fields.videoAspectRatio = { stringValue: article.videoAspectRatio || "horizontal" };
   }
 
-  const res = await axios.post(`${FIRESTORE_BASE_URL}/articles`, { fields }, { timeout: 10000 });
-  return res.data;
+  const targetUrl = documentId
+    ? `${FIRESTORE_BASE_URL}/articles?documentId=${encodeURIComponent(documentId)}`
+    : `${FIRESTORE_BASE_URL}/articles`;
+
+  try {
+    const res = await axios.post(targetUrl, { fields }, { timeout: 10000 });
+    return { created: true, data: res.data };
+  } catch (err: any) {
+    // Atomic deduplication: if another concurrent webhook already created this documentId, treat as duplicate.
+    if (documentId && err?.response?.status === 409) {
+      return { created: false };
+    }
+    throw err;
+  }
 }
 
 async function sendWhapiReply(to: string, body: string): Promise<boolean> {
@@ -734,8 +899,13 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
     return { messageId, status: "ignored", reason: "Outbound message (from_me)" };
   }
 
-  if (IGNORED_MESSAGE_TYPES.has(msgType)) {
+  if (IGNORED_MESSAGE_TYPES.has(msgType) || msgType === "album") {
     return { messageId, status: "ignored", reason: `Ignored message type: ${msgType}` };
+  }
+
+  // WhatsApp sends a separate `hd_image` message for every HD photo (duplicate of the original photo/caption).
+  if (msg.association?.type === "hd_image") {
+    return { messageId, status: "ignored", reason: "Ignored duplicate hd_image association" };
   }
 
   const authCheck = isAuthorizedMessage(msg);
@@ -744,7 +914,11 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
     return { messageId, status: "unauthorized", reason: authCheck.reason };
   }
 
-  const isDup = await isWhatsAppMessageDuplicate(messageId);
+  const isAlbumMember = msg.association?.type === "media_album" && Boolean(msg.association.target);
+  const albumId = isAlbumMember ? String(msg.association!.target) : "";
+  const dedupKey = albumId || messageId;
+
+  const isDup = await isWhatsAppMessageDuplicate(dedupKey);
   if (isDup) {
     return { messageId, status: "duplicate", reason: "Already published" };
   }
@@ -757,6 +931,10 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
 
   if (!extracted.rawText || extracted.rawText.trim().length < 5) {
     if (extracted.image) {
+      // Album sibling photos usually carry no caption; skip silently so we don't spam the chat.
+      if (isAlbumMember) {
+        return { messageId, status: "ignored", reason: "Album image without caption (handled with lead photo)" };
+      }
       await sendWhapiReply(
         chatId,
         "⚠️ Recibí tu imagen sin texto. Por favor reenvía la imagen con el texto o pie de foto en el mismo mensaje para publicarla como artículo."
@@ -769,31 +947,72 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
   try {
     const categories = await fetchSiteCategories();
 
-    let imageUrl = "";
-    let imageUploaded = false;
-    let imageNote = "";
-
+    let mediaItems: WhapiMediaObject[] = [];
     if (extracted.image) {
-      const imageBuffer = await downloadWhapiImage(extracted.image);
-      if (imageBuffer) {
-        const uploadResult = await uploadImageToImgBB(imageBuffer, messageId);
-        if (uploadResult.url) {
-          imageUrl = uploadResult.url;
-          imageUploaded = true;
-        } else {
-          imageNote = `\n⚠️ Imagen no subida a ImgBB (${uploadResult.error}).`;
-          if (extracted.image.link) {
-            imageUrl = extracted.image.link;
-            imageNote += " Se usó el enlace temporal de WhatsApp.";
-          }
-        }
+      if (isAlbumMember && albumId) {
+        mediaItems = await collectAlbumImages(chatId, albumId, msg);
       } else {
-        imageNote = "\n⚠️ No se pudo descargar la imagen de Whapi (verifica WHAPI_API_TOKEN).";
+        mediaItems = [extracted.image];
       }
     }
 
+    const imageUrls: string[] = [];
+    let uploadedToImgbbCount = 0;
+    let imgbbErrorSample = "";
+    let downloadFailedCount = 0;
+
+    if (mediaItems.length > 0) {
+      const uploadResults = await Promise.allSettled(
+        mediaItems.map(async (media, idx) => {
+          const imageBuffer = await downloadWhapiImage(media);
+          if (!imageBuffer) {
+            return { ok: false as const, downloaded: false as const, fallbackLink: media.link };
+          }
+          const uploadResult = await uploadImageToImgBB(imageBuffer, `${dedupKey}-${idx + 1}`);
+          if (uploadResult.url) {
+            return { ok: true as const, url: uploadResult.url };
+          }
+          return {
+            ok: false as const,
+            downloaded: true as const,
+            error: uploadResult.error,
+            fallbackLink: media.link,
+          };
+        })
+      );
+
+      for (const r of uploadResults) {
+        if (r.status === "fulfilled") {
+          if (r.value.ok) {
+            imageUrls.push(r.value.url);
+            uploadedToImgbbCount++;
+          } else {
+            if (!r.value.downloaded) {
+              downloadFailedCount++;
+            } else if (r.value.error && !imgbbErrorSample) {
+              imgbbErrorSample = r.value.error;
+            }
+            if (r.value.fallbackLink) {
+              imageUrls.push(r.value.fallbackLink);
+            }
+          }
+        } else {
+          downloadFailedCount++;
+        }
+      }
+    }
+
+    const imageUrl = imageUrls[0] || "";
+    const imageUploaded = uploadedToImgbbCount > 0;
+    let imageNote = "";
+    if (imgbbErrorSample) {
+      imageNote = `\n⚠️ Algunas imágenes no se subieron a ImgBB (${imgbbErrorSample}).`;
+    } else if (downloadFailedCount > 0) {
+      imageNote = `\n⚠️ No se pudieron descargar ${downloadFailedCount} imagen(es) de Whapi (verifica WHAPI_API_TOKEN).`;
+    }
+
     const formatted = await formatWithGemini(extracted.rawText, categories, extracted.linkContext);
-    const slug = generateWhatsAppSlug(formatted.title, messageId);
+    const slug = generateWhatsAppSlug(formatted.title, dedupKey);
     const defaultAuthor = (process.env.WHAPI_DEFAULT_AUTHOR || "").trim();
     const author = defaultAuthor || (msg.from_name?.trim() || "Redacción - Zapotlán Gráfico");
     const createdAtIso =
@@ -801,33 +1020,43 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
         ? new Date(msg.timestamp * 1000).toISOString()
         : new Date().toISOString();
 
-    await saveArticleToFirestore({
+    const saved = await saveArticleToFirestore({
       article: formatted,
       slug,
       imageUrl,
+      imageUrls,
       author,
       createdAtIso,
-      whatsappMessageId: messageId,
+      whatsappMessageId: dedupKey,
       whatsappChatId: chatId,
       whatsappSender: normalizePhone(msg.from || chatId) || msg.from || "",
+      documentId: makeFirestoreDocId(dedupKey),
     });
+
+    if (!saved.created) {
+      return { messageId, status: "duplicate", reason: "Already published" };
+    }
 
     const articleUrl = `${getSiteUrl()}/nota/${slug}`;
     const aiNote = formatted.usedAi
       ? ""
       : "\nℹ️ Se publicó sin formato IA (verifica GEMINI_API_KEY).";
-    const imageStatus = extracted.image
-      ? imageUploaded
-        ? "Subida a ImgBB"
-        : "Pendiente / sin subir"
-      : "Sin imagen";
+    const totalMedia = mediaItems.length;
+    const imageStatus =
+      totalMedia === 0
+        ? "Sin imagen"
+        : totalMedia === 1
+          ? imageUploaded
+            ? "Subida a ImgBB"
+            : "Pendiente / sin subir"
+          : `${uploadedToImgbbCount}/${totalMedia} subidas a ImgBB`;
 
     const replyLines = [
       "✅ *Artículo publicado en Zapotlán Gráfico*",
       "",
       `📰 *${formatted.title}*`,
       `🏷️ Categoría: ${formatted.categories.join(", ")}`,
-      `🖼️ Imagen: ${imageStatus}`,
+      `🖼️ ${totalMedia > 1 ? "Imágenes" : "Imagen"}: ${imageStatus}`,
       `🔗 ${articleUrl}`,
     ];
     if (aiNote) replyLines.push(aiNote.trim());
@@ -835,13 +1064,14 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
 
     await sendWhapiReply(chatId, replyLines.join("\n"));
 
-    console.log(`[Whapi] Published article "${formatted.title}" (${slug}) from ${chatId}`);
+    console.log(`[Whapi] Published article "${formatted.title}" (${slug}) with ${imageUrls.length} image(s) from ${chatId}`);
     return {
       messageId,
       status: "published",
       articleUrl,
       slug,
       imageUploaded,
+      imagesCount: imageUrls.length,
     };
   } catch (err: any) {
     console.error(`[Whapi] Error publishing message ${messageId}:`, err?.response?.data || err.message);
