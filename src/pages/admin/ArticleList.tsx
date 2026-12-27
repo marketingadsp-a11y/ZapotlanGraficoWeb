@@ -56,7 +56,7 @@ export default function ArticleList() {
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
   const [sortOrder, setSortOrder] = useState<'date_desc' | 'date_asc' | 'views_desc' | 'interactions_desc' | 'title_asc'>('date_desc');
-  const [formatFilter, setFormatFilter] = useState<'all' | 'youtube' | 'facebook' | 'standard'>('all');
+  const [formatFilter, setFormatFilter] = useState<'all' | 'youtube' | 'facebook' | 'whatsapp' | 'standard'>('all');
 
   const [syncingYt, setSyncingYt] = useState(false);
   const [syncingFb, setSyncingFb] = useState(false);
@@ -284,9 +284,11 @@ export default function ArticleList() {
       if (formatFilter !== 'all') {
         const isFb = Boolean(article.facebookPostId || (article.categories && article.categories.includes('Facebook')));
         const isYt = Boolean(article.youtubeVideoId || article.videoUrl || (article.categories && article.categories.includes('Videos')));
+        const isWa = Boolean(article.whatsappMessageId);
         if (formatFilter === 'facebook' && !isFb) return false;
         if (formatFilter === 'youtube' && !isYt) return false;
-        if (formatFilter === 'standard' && (isFb || isYt)) return false;
+        if (formatFilter === 'whatsapp' && !isWa) return false;
+        if (formatFilter === 'standard' && (isFb || isYt || isWa)) return false;
       }
 
       // 4. Date filter
@@ -478,6 +480,7 @@ export default function ArticleList() {
                 <option value="standard">Redacción Estándar</option>
                 <option value="youtube">Videos / YouTube</option>
                 <option value="facebook">Posts Facebook</option>
+                <option value="whatsapp">WhatsApp</option>
               </select>
             </div>
 
@@ -632,6 +635,10 @@ export default function ArticleList() {
                             {(article.facebookPostId || (article.categories && article.categories.includes('Facebook'))) ? (
                               <Badge className="bg-blue-50 text-[#1877F2] border-blue-200 text-[8px] font-black uppercase tracking-wider shrink-0 px-2 py-0.5">
                                 Facebook
+                              </Badge>
+                            ) : article.whatsappMessageId ? (
+                              <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[8px] font-black uppercase tracking-wider shrink-0 px-2 py-0.5">
+                                WhatsApp
                               </Badge>
                             ) : (article.youtubeVideoId || article.videoUrl) ? (
                               <Badge className={cn(

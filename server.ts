@@ -1,9 +1,14 @@
 import express from "express";
+import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import axios from "axios";
 import * as cheerio from "cheerio";
 import fs from "fs";
+import { handleWhapiWebhookGet, handleWhapiWebhookPost } from "./api/_lib/whapi";
+
+dotenv.config({ path: ".env.local" });
+dotenv.config();
 
 async function startServer() {
   const app = express();
@@ -335,6 +340,10 @@ async function startServer() {
     const res = await axios.post(url, { fields });
     return res.data;
   };
+
+  // Whapi.cloud (WhatsApp -> Articles) Webhook endpoints
+  app.get("/api/webhook-whapi", handleWhapiWebhookGet);
+  app.post("/api/webhook-whapi", handleWhapiWebhookPost);
 
   // Facebook Webhook Handshake for Meta for Developers / Zapier / Make
   app.get("/api/webhook-facebook", (req, res) => {

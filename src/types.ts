@@ -23,6 +23,9 @@ export interface Article {
   youtubeVideoId?: string;
   isLiveStream?: boolean;
   facebookPostId?: string;
+  whatsappMessageId?: string;
+  whatsappChatId?: string;
+  whatsappSender?: string;
 }
 
 export interface ActivityLog {

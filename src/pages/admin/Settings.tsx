@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { Save, Image as ImageIcon, Globe, Palette, ShieldCheck, User, Key, Bell, Clock, Facebook, Instagram, Twitter, Youtube, Video, Newspaper, X, Check, RefreshCw, Copy } from 'lucide-react';
+import { Save, Image as ImageIcon, Globe, Palette, ShieldCheck, User, Key, Bell, Clock, Facebook, Instagram, Twitter, Youtube, Video, Newspaper, X, Check, RefreshCw, Copy, MessageCircle, AlertTriangle } from 'lucide-react';
 import { DEFAULT_CATEGORIES } from '@/lib/constants';
 import { Badge } from '@/components/ui/badge';
 import { motion } from 'motion/react';
@@ -20,6 +20,16 @@ export default function Settings() {
   const [saving, setSaving] = useState(false);
   const [syncingYt, setSyncingYt] = useState(false);
   const [syncingFb, setSyncingFb] = useState(false);
+  const [checkingWhapi, setCheckingWhapi] = useState(false);
+  const [whapiStatus, setWhapiStatus] = useState<{
+    whapiToken: boolean;
+    webhookSecret: boolean;
+    allowlist: boolean;
+    allowedPhonesCount: number;
+    allowedChatsCount: number;
+    gemini: boolean;
+    imgbb: boolean;
+  } | null>(null);
   const [settings, setSettings] = useState<SiteSettings>({
     logoUrl: '',
     siteName: 'Zapotlán Gráfico',
@@ -121,6 +131,23 @@ export default function Settings() {
       toast.error(err.message || 'Error inesperado al sincronizar', { id: toastId });
     } finally {
       setSyncingFb(false);
+    }
+  };
+
+  const handleCheckWhapiStatus = async () => {
+    setCheckingWhapi(true);
+    try {
+      const res = await fetch('/api/webhook-whapi');
+      const data = await res.json();
+      if (!res.ok || !data?.configured) {
+        throw new Error(data?.message || 'No se pudo consultar el endpoint');
+      }
+      setWhapiStatus(data.configured);
+      toast.success('Estado de Whapi.cloud actualizado');
+    } catch (err: any) {
+      toast.error(err.message || 'Error al verificar Whapi.cloud');
+    } finally {
+      setCheckingWhapi(false);
     }
   };
 
@@ -278,6 +305,111 @@ export default function Settings() {
                   </div>
                   <p className="text-[10px] text-slate-400 font-medium leading-relaxed pl-2">
                     Si no tienes una, regístrate de forma gratuita en <a href="https://api.imgbb.com/" target="_blank" rel="noopener noreferrer" className="text-[#00AEEF] underline font-bold hover:text-[#00AEEF]/80">api.imgbb.com</a> para obtener una clave de API. Las imágenes cargadas se almacenarán en tu cuenta de ImgBB.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* WhatsApp (Whapi.cloud) Integration Card */}
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.06 }}
+          >
+            <Card className="border-none shadow-sm bg-white rounded-[2.5rem] overflow-hidden">
+              <CardHeader className="border-b border-slate-50 p-8">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="h-12 w-12 rounded-2xl bg-emerald-500/10 flex items-center justify-center text-emerald-600">
+                      <MessageCircle className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <CardTitle className="text-xs font-black uppercase tracking-widest text-slate-900">Publicación por WhatsApp (Whapi.cloud)</CardTitle>
+                      <CardDescription className="text-xs font-medium text-slate-400">Envía texto o imágenes con pie de foto desde WhatsApp para publicarlos con IA como artículos.</CardDescription>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={checkingWhapi}
+                    onClick={handleCheckWhapiStatus}
+                    className="h-10 rounded-xl border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-700 font-black uppercase text-[10px] tracking-wider px-4 shadow-sm shrink-0"
+                  >
+                    <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", checkingWhapi && "animate-spin")} />
+                    {checkingWhapi ? 'Verificando...' : 'Verificar estado'}
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="p-8 space-y-5">
+                <div className="p-4 bg-emerald-50/60 rounded-2xl border border-emerald-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-emerald-900">URL del Webhook para Whapi.cloud</p>
+                    <p className="text-[11px] font-mono text-emerald-800 truncate select-all">
+                      {typeof window !== 'undefined' ? `${window.location.origin}/api/webhook-whapi` : '/api/webhook-whapi'}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      const url = `${window.location.origin}/api/webhook-whapi`;
+                      navigator.clipboard.writeText(url);
+                      toast.success('URL del Webhook de WhatsApp copiada');
+                    }}
+                    className="h-8 rounded-lg text-emerald-700 hover:text-emerald-900 hover:bg-emerald-100 text-[10px] font-black uppercase tracking-wider shrink-0"
+                  >
+                    <Copy className="mr-1 h-3.5 w-3.5" />
+                    Copiar URL
+                  </Button>
+                </div>
+
+                {whapiStatus && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {[
+                      { label: 'Token Whapi', ok: whapiStatus.whapiToken, required: true, hint: 'WHAPI_API_TOKEN' },
+                      {
+                        label: `Lista blanca (${whapiStatus.allowedPhonesCount} tel / ${whapiStatus.allowedChatsCount} grupos)`,
+                        ok: whapiStatus.allowlist,
+                        required: true,
+                        hint: 'WHAPI_ALLOWED_PHONES / CHATS',
+                      },
+                      { label: 'Secreto Webhook', ok: whapiStatus.webhookSecret, required: false, hint: 'WHAPI_WEBHOOK_SECRET' },
+                      { label: 'Gemini AI', ok: whapiStatus.gemini, required: false, hint: 'GEMINI_API_KEY' },
+                      { label: 'ImgBB (imágenes)', ok: whapiStatus.imgbb, required: false, hint: 'IMGBB_API_KEY' },
+                    ].map((item) => (
+                      <div
+                        key={item.hint}
+                        className={cn(
+                          "flex items-start gap-2.5 p-3 rounded-xl border text-[11px]",
+                          item.ok
+                            ? "bg-emerald-50/50 border-emerald-200 text-emerald-900"
+                            : item.required
+                              ? "bg-red-50/60 border-red-200 text-red-900"
+                              : "bg-amber-50/60 border-amber-200 text-amber-900"
+                        )}
+                      >
+                        {item.ok ? (
+                          <Check className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                        ) : (
+                          <AlertTriangle className={cn("h-4 w-4 shrink-0 mt-0.5", item.required ? "text-red-500" : "text-amber-500")} />
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-bold leading-tight">{item.label}</p>
+                          <p className="text-[9px] font-mono opacity-75 truncate">{item.hint}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="text-[11px] text-slate-500 leading-relaxed space-y-1.5 pl-1">
+                  <p>
+                    Por seguridad, las credenciales se configuran en variables de entorno del servidor (<span className="font-mono text-slate-700">.env.local</span> o Vercel Environment Variables), no en ajustes públicos del sitio.
+                  </p>
+                  <p>
+                    En el panel de Whapi.cloud, activa el webhook apuntando a la URL superior para el evento <span className="font-mono text-slate-700">messages.post</span> y agrega opcionalmente el encabezado <span className="font-mono text-slate-700">X-Whapi-Secret</span>.
                   </p>
                 </div>
               </CardContent>
