@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import axios from "axios";
+import * as cheerio from "cheerio";
 
 const FIRESTORE_PROJECT_ID = "zapotlan-grafico-web";
 const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents`;
@@ -83,6 +84,7 @@ interface WhapiMessage {
     body?: string;
     title?: string;
     url?: string;
+    description?: string;
     preview?: string;
   };
   image?: WhapiMediaObject;
@@ -273,6 +275,153 @@ function extractUrls(text: string): string[] {
   return matches ? Array.from(new Set(matches)) : [];
 }
 
+function isFacebookUrl(urlStr: string): boolean {
+  if (!urlStr) return false;
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    return (
+      host === "facebook.com" ||
+      host.endsWith(".facebook.com") ||
+      host === "fb.watch" ||
+      host === "fb.me"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isFacebookVideoUrl(urlStr: string): boolean {
+  if (!urlStr) return false;
+  const lower = urlStr.toLowerCase();
+  return (
+    lower.includes("facebook.com/watch") ||
+    lower.includes("facebook.com/videos") ||
+    lower.includes("/reel/") ||
+    lower.includes("/reels/") ||
+    lower.includes("fb.watch") ||
+    lower.includes("facebook.com/share/v")
+  );
+}
+
+function isGenericFacebookText(text: string): boolean {
+  const clean = (text || "").trim().toLowerCase();
+  if (!clean) return true;
+  const blockedPatterns = [
+    "facebook",
+    "log into facebook",
+    "log in to facebook",
+    "inicia sesión en facebook",
+    "iniciar sesión en facebook",
+    "inicia sesión o regístrate",
+    "log in or sign up to view",
+    "see posts, photos and more on facebook",
+    "ver publicaciones, fotos y mucho más en facebook",
+    "content isn't available",
+    "este contenido no está disponible",
+  ];
+  return blockedPatterns.some((p) => clean === p || clean.startsWith("log in or sign up") || clean.startsWith("inicia sesión o regístrate"));
+}
+
+function cleanFacebookTitle(title: string): string {
+  const cleaned = (title || "")
+    .replace(/\s*\|\s*Facebook\s*$/i, "")
+    .replace(/\s*-\s*Facebook\s*$/i, "")
+    .replace(/\s+on Facebook\s*$/i, "")
+    .trim();
+  return isGenericFacebookText(cleaned) ? "" : cleaned;
+}
+
+interface ScrapedFacebookPost {
+  title: string;
+  description: string;
+  imageUrl: string;
+  finalUrl: string;
+  isVideo: boolean;
+  videoAspectRatio?: "horizontal" | "vertical";
+}
+
+async function scrapeFacebookPost(url: string): Promise<ScrapedFacebookPost> {
+  const baseVideo = isFacebookVideoUrl(url);
+  const result: ScrapedFacebookPost = {
+    title: "",
+    description: "",
+    imageUrl: "",
+    finalUrl: url,
+    isVideo: baseVideo,
+    videoAspectRatio:
+      baseVideo && (url.toLowerCase().includes("/reel/") || url.toLowerCase().includes("/reels/"))
+        ? "vertical"
+        : baseVideo
+          ? "horizontal"
+          : undefined,
+  };
+
+  try {
+    const res = await axios.get(url, {
+      headers: {
+        "User-Agent": "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "es-MX,es;q=0.9,en;q=0.8",
+      },
+      timeout: 10000,
+      maxRedirects: 5,
+    });
+
+    const finalUrl = res?.request?.res?.responseUrl || url;
+    result.finalUrl = finalUrl;
+    if (isFacebookVideoUrl(finalUrl)) {
+      result.isVideo = true;
+      result.videoAspectRatio =
+        finalUrl.toLowerCase().includes("/reel/") || finalUrl.toLowerCase().includes("/reels/")
+          ? "vertical"
+          : "horizontal";
+    }
+
+    const $ = cheerio.load(typeof res.data === "string" ? res.data : "");
+    const rawTitle =
+      $('meta[property="og:title"]').attr("content") ||
+      $('meta[name="twitter:title"]').attr("content") ||
+      $("title").text() ||
+      "";
+    const rawDesc =
+      $('meta[property="og:description"]').attr("content") ||
+      $('meta[name="description"]').attr("content") ||
+      $('meta[name="twitter:description"]').attr("content") ||
+      "";
+    const rawImg =
+      $('meta[property="og:image"]').attr("content") ||
+      $('meta[name="twitter:image"]').attr("content") ||
+      "";
+
+    result.title = cleanFacebookTitle(rawTitle);
+    result.description = isGenericFacebookText(rawDesc) ? "" : rawDesc.trim();
+    result.imageUrl = rawImg.trim();
+  } catch (err: any) {
+    console.warn("[Whapi] Facebook scrape failed, falling back to URL/preview:", err.message);
+  }
+
+  return result;
+}
+
+async function downloadExternalImage(imageUrl: string): Promise<Buffer | null> {
+  if (!imageUrl) return null;
+  try {
+    const res = await axios.get(imageUrl, {
+      headers: {
+        "User-Agent": "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+        Accept: "image/*,*/*;q=0.8",
+      },
+      responseType: "arraybuffer",
+      timeout: 12000,
+      maxContentLength: 20 * 1024 * 1024,
+    });
+    return res.data ? Buffer.from(res.data) : null;
+  } catch (err: any) {
+    console.warn("[Whapi] Could not download external image:", err?.response?.status || err.message);
+    return null;
+  }
+}
+
 function detectVideoUrl(urls: string[]): { videoUrl?: string; aspectRatio?: "horizontal" | "vertical" } {
   for (const url of urls) {
     const lower = url.toLowerCase();
@@ -281,14 +430,10 @@ function detectVideoUrl(urls: string[]): { videoUrl?: string; aspectRatio?: "hor
       lower.includes("youtu.be/") ||
       lower.includes("youtube.com/shorts/") ||
       lower.includes("youtube.com/live/");
-    const isFacebookVideo =
-      lower.includes("facebook.com/watch") ||
-      lower.includes("facebook.com/videos") ||
-      lower.includes("/reel/") ||
-      lower.includes("fb.watch") ||
-      lower.includes("facebook.com/share/v");
+    const isFacebookVideo = isFacebookVideoUrl(url);
     if (isYouTube || isFacebookVideo) {
-      const isVertical = lower.includes("/shorts/") || lower.includes("/reel/");
+      const isVertical =
+        lower.includes("/shorts/") || lower.includes("/reel/") || lower.includes("/reels/");
       return { videoUrl: url, aspectRatio: isVertical ? "vertical" : "horizontal" };
     }
   }
@@ -833,6 +978,9 @@ async function sendWhapiReply(to: string, body: string): Promise<boolean> {
 
 function extractMessageContent(msg: WhapiMessage): {
   rawText: string;
+  linkUrl?: string;
+  previewTitle?: string;
+  previewDescription?: string;
   linkContext?: string;
   image?: WhapiMediaObject;
   unsupportedReason?: string;
@@ -842,20 +990,26 @@ function extractMessageContent(msg: WhapiMessage): {
   if (type === "text") {
     const body = (msg.text?.body || "").trim();
     const preview = msg.text?.preview;
+    const linkUrl = preview?.canonical_url || preview?.matched_text || extractUrls(body)[0];
+    const previewTitle = (preview?.title || "").trim();
+    const previewDescription = (preview?.body || "").trim();
     const linkContext =
-      preview?.canonical_url || preview?.title
-        ? `Título: ${preview.title || ""}\nURL: ${preview.canonical_url || preview.matched_text || ""}\nResumen: ${preview.body || ""}`.trim()
+      linkUrl || previewTitle
+        ? `Título: ${previewTitle}\nURL: ${linkUrl || ""}\nResumen: ${previewDescription}`.trim()
         : undefined;
-    return { rawText: body, linkContext };
+    return { rawText: body, linkUrl, previewTitle, previewDescription, linkContext };
   }
 
   if (type === "link_preview") {
     const lp = msg.link_preview;
     const body = (lp?.body || lp?.title || lp?.url || "").trim();
+    const linkUrl = (lp?.url || extractUrls(body)[0] || "").trim() || undefined;
+    const previewTitle = (lp?.title || "").trim();
+    const previewDescription = (lp?.description || "").trim();
     const linkContext = lp
-      ? `Título: ${lp.title || ""}\nURL: ${lp.url || ""}`.trim()
+      ? `Título: ${previewTitle}\nURL: ${linkUrl || ""}\nResumen: ${previewDescription}`.trim()
       : undefined;
-    return { rawText: body, linkContext };
+    return { rawText: body, linkUrl, previewTitle, previewDescription, linkContext };
   }
 
   if (type === "image") {
@@ -947,8 +1101,51 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
   try {
     const categories = await fetchSiteCategories();
 
+    const detectedFbUrl =
+      !extracted.image
+        ? [extracted.linkUrl, ...extractUrls(extracted.rawText)].find(
+            (u): u is string => Boolean(u && isFacebookUrl(u))
+          )
+        : undefined;
+
     let mediaItems: WhapiMediaObject[] = [];
-    if (extracted.image) {
+    let scrapedFb: ScrapedFacebookPost | null = null;
+    let textForArticle = extracted.rawText;
+    let contextForArticle = extracted.linkContext;
+
+    if (detectedFbUrl) {
+      scrapedFb = await scrapeFacebookPost(detectedFbUrl);
+      const userNote = extracted.rawText.replace(detectedFbUrl, "").trim();
+      const previewTitleClean = cleanFacebookTitle(extracted.previewTitle || "");
+      const previewDescClean = isGenericFacebookText(extracted.previewDescription || "")
+        ? ""
+        : (extracted.previewDescription || "").trim();
+
+      const resolvedTitle = scrapedFb.title || previewTitleClean;
+      const resolvedDesc = scrapedFb.description || previewDescClean;
+
+      if (!resolvedTitle && !resolvedDesc && userNote.length < 5 && !scrapedFb.isVideo) {
+        await sendWhapiReply(
+          chatId,
+          "⚠️ Facebook bloqueó el acceso automático a ese enlace y no incluiste texto. Por favor reenvía el enlace junto con la descripción de la publicación."
+        );
+        return { messageId, status: "ignored", reason: "Facebook link blocked without text" };
+      }
+
+      const parts: string[] = [];
+      if (resolvedTitle) parts.push(resolvedTitle);
+      if (resolvedDesc && resolvedDesc !== resolvedTitle) parts.push(resolvedDesc);
+      if (userNote && !parts.some((p) => p.includes(userNote))) parts.push(userNote);
+      textForArticle = parts.join("\n\n").trim() || "Publicación compartida desde Facebook";
+      contextForArticle = [
+        `URL de Facebook: ${detectedFbUrl}`,
+        resolvedTitle ? `Título OG: ${resolvedTitle}` : "",
+        resolvedDesc ? `Descripción OG: ${resolvedDesc}` : "",
+        userNote ? `Nota del editor: ${userNote}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    } else if (extracted.image) {
       if (isAlbumMember && albumId) {
         mediaItems = await collectAlbumImages(chatId, albumId, msg);
       } else {
@@ -961,7 +1158,21 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
     let imgbbErrorSample = "";
     let downloadFailedCount = 0;
 
-    if (mediaItems.length > 0) {
+    if (detectedFbUrl && scrapedFb?.imageUrl) {
+      const fbImgBuffer = await downloadExternalImage(scrapedFb.imageUrl);
+      if (fbImgBuffer) {
+        const uploadResult = await uploadImageToImgBB(fbImgBuffer, `${dedupKey}-fb`);
+        if (uploadResult.url) {
+          imageUrls.push(uploadResult.url);
+          uploadedToImgbbCount++;
+        } else {
+          imgbbErrorSample = uploadResult.error || "";
+          imageUrls.push(scrapedFb.imageUrl);
+        }
+      } else {
+        imageUrls.push(scrapedFb.imageUrl);
+      }
+    } else if (mediaItems.length > 0) {
       const uploadResults = await Promise.allSettled(
         mediaItems.map(async (media, idx) => {
           const imageBuffer = await downloadWhapiImage(media);
@@ -1011,7 +1222,16 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
       imageNote = `\n⚠️ No se pudieron descargar ${downloadFailedCount} imagen(es) de Whapi (verifica WHAPI_API_TOKEN).`;
     }
 
-    const formatted = await formatWithGemini(extracted.rawText, categories, extracted.linkContext);
+    const formatted = await formatWithGemini(textForArticle, categories, contextForArticle);
+    if (detectedFbUrl && scrapedFb) {
+      if (scrapedFb.isVideo) {
+        formatted.videoUrl = scrapedFb.finalUrl || detectedFbUrl;
+        formatted.videoAspectRatio = scrapedFb.videoAspectRatio || "horizontal";
+      }
+      if (!formatted.content.includes(detectedFbUrl)) {
+        formatted.content = `${formatted.content.trim()}\n\n---\n[Ver publicación original en Facebook](${detectedFbUrl})`;
+      }
+    }
     const slug = generateWhatsAppSlug(formatted.title, dedupKey);
     const defaultAuthor = (process.env.WHAPI_DEFAULT_AUTHOR || "").trim();
     const author = defaultAuthor || (msg.from_name?.trim() || "Redacción - Zapotlán Gráfico");
@@ -1041,14 +1261,16 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
     const aiNote = formatted.usedAi
       ? ""
       : "\nℹ️ Se publicó sin formato IA (verifica GEMINI_API_KEY).";
-    const totalMedia = mediaItems.length;
+    const totalMedia = detectedFbUrl && scrapedFb?.imageUrl ? 1 : mediaItems.length;
     const imageStatus =
       totalMedia === 0
         ? "Sin imagen"
         : totalMedia === 1
           ? imageUploaded
             ? "Subida a ImgBB"
-            : "Pendiente / sin subir"
+            : detectedFbUrl && scrapedFb?.imageUrl
+              ? "Imagen OG de Facebook"
+              : "Pendiente / sin subir"
           : `${uploadedToImgbbCount}/${totalMedia} subidas a ImgBB`;
 
     const replyLines = [
@@ -1056,6 +1278,7 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
       "",
       `📰 *${formatted.title}*`,
       `🏷️ Categoría: ${formatted.categories.join(", ")}`,
+      ...(detectedFbUrl ? ["📘 Origen: Importador de Facebook"] : []),
       `🖼️ ${totalMedia > 1 ? "Imágenes" : "Imagen"}: ${imageStatus}`,
       `🔗 ${articleUrl}`,
     ];
