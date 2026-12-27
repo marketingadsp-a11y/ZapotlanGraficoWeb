@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { Save, Image as ImageIcon, Globe, Palette, ShieldCheck, User, Key, Bell, Clock, Facebook, Instagram, Twitter, Youtube, Video, Newspaper, X, Check, RefreshCw, Copy, MessageCircle, AlertTriangle, Cpu } from 'lucide-react';
+import { Save, Image as ImageIcon, Globe, Palette, ShieldCheck, User, Key, Bell, Clock, Facebook, Instagram, Twitter, Youtube, Video, Newspaper, X, Check, RefreshCw, Copy, MessageCircle, AlertTriangle, Cpu, Eye, EyeOff, Sparkles } from 'lucide-react';
 import { DEFAULT_CATEGORIES } from '@/lib/constants';
 import { Badge } from '@/components/ui/badge';
 import { motion } from 'motion/react';
@@ -37,6 +37,18 @@ export default function Settings() {
     imgbb: boolean;
     toolsCount: number;
   } | null>(null);
+  const [generatedMcpKey, setGeneratedMcpKey] = useState('');
+  const [showGeneratedMcpKey, setShowGeneratedMcpKey] = useState(false);
+
+  const handleGenerateMcpKey = () => {
+    const bytes = new Uint8Array(32);
+    window.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const newKey = `zg_mcp_${hex}`;
+    setGeneratedMcpKey(newKey);
+    setShowGeneratedMcpKey(true);
+    toast.success('API Key generada. Cópiala y agrégala en Vercel como MCP_API_KEY.');
+  };
   const [settings, setSettings] = useState<SiteSettings>({
     logoUrl: '',
     siteName: 'Zapotlán Gráfico',
@@ -528,6 +540,108 @@ export default function Settings() {
                     ))}
                   </div>
                 )}
+
+                {/* Generador seguro de API Key (solo en memoria del navegador) */}
+                <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-[10px] font-black uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                        <Key className="h-3.5 w-3.5 text-violet-600" />
+                        Generador de API Key MCP
+                      </p>
+                      <p className="text-[10px] text-slate-500 font-medium">
+                        Se genera con aleatoriedad criptográfica (256 bits) solo en tu navegador; no se guarda en la base de datos pública.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      onClick={handleGenerateMcpKey}
+                      className="h-9 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-black uppercase text-[10px] tracking-wider px-4 shadow-sm shrink-0"
+                    >
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                      {generatedMcpKey ? 'Regenerar clave' : 'Generar API Key'}
+                    </Button>
+                  </div>
+
+                  {generatedMcpKey && (
+                    <div className="space-y-3 pt-1">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <Input
+                            type={showGeneratedMcpKey ? 'text' : 'password'}
+                            value={generatedMcpKey}
+                            readOnly
+                            className="h-11 pr-10 rounded-xl border-violet-200 bg-white font-mono text-[11px] text-slate-800 select-all"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowGeneratedMcpKey((v) => !v)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                            title={showGeneratedMcpKey ? 'Ocultar clave' : 'Mostrar clave'}
+                          >
+                            {showGeneratedMcpKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => {
+                            navigator.clipboard.writeText(generatedMcpKey);
+                            toast.success('API Key copiada');
+                          }}
+                          className="h-11 rounded-xl border-slate-200 bg-white hover:bg-slate-100 text-[10px] font-black uppercase tracking-wider px-3 shrink-0"
+                        >
+                          <Copy className="mr-1.5 h-3.5 w-3.5" />
+                          Copiar clave
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            navigator.clipboard.writeText(`MCP_API_KEY=${generatedMcpKey}`);
+                            toast.success('Variable MCP_API_KEY lista para pegar en Vercel');
+                          }}
+                          className="h-8 rounded-lg border-violet-200 bg-white hover:bg-violet-50 text-violet-700 text-[10px] font-black uppercase tracking-wider"
+                        >
+                          <Copy className="mr-1 h-3 w-3" />
+                          Copiar para Vercel (.env)
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const mcpUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : 'https://www.zapotlangrafico.com/api/mcp';
+                            const config = JSON.stringify(
+                              {
+                                mcpServers: {
+                                  'zapotlan-grafico': {
+                                    url: mcpUrl,
+                                    headers: {
+                                      Authorization: `Bearer ${generatedMcpKey}`,
+                                    },
+                                  },
+                                },
+                              },
+                              null,
+                              2
+                            );
+                            navigator.clipboard.writeText(config);
+                            toast.success('Configuración JSON MCP copiada');
+                          }}
+                          className="h-8 rounded-lg border-violet-200 bg-white hover:bg-violet-50 text-violet-700 text-[10px] font-black uppercase tracking-wider"
+                        >
+                          <Copy className="mr-1 h-3 w-3" />
+                          Copiar JSON del cliente
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <div className="flex flex-wrap gap-1.5">
                   {[
