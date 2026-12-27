@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { Save, Image as ImageIcon, Globe, Palette, ShieldCheck, User, Key, Bell, Clock, Facebook, Instagram, Twitter, Youtube, Video, Newspaper, X, Check, RefreshCw, Copy, MessageCircle, AlertTriangle } from 'lucide-react';
+import { Save, Image as ImageIcon, Globe, Palette, ShieldCheck, User, Key, Bell, Clock, Facebook, Instagram, Twitter, Youtube, Video, Newspaper, X, Check, RefreshCw, Copy, MessageCircle, AlertTriangle, Cpu } from 'lucide-react';
 import { DEFAULT_CATEGORIES } from '@/lib/constants';
 import { Badge } from '@/components/ui/badge';
 import { motion } from 'motion/react';
@@ -29,6 +29,13 @@ export default function Settings() {
     allowedChatsCount: number;
     gemini: boolean;
     imgbb: boolean;
+  } | null>(null);
+  const [checkingMcp, setCheckingMcp] = useState(false);
+  const [mcpStatus, setMcpStatus] = useState<{
+    mcpApiKey: boolean;
+    gemini: boolean;
+    imgbb: boolean;
+    toolsCount: number;
   } | null>(null);
   const [settings, setSettings] = useState<SiteSettings>({
     logoUrl: '',
@@ -148,6 +155,26 @@ export default function Settings() {
       toast.error(err.message || 'Error al verificar Whapi.cloud');
     } finally {
       setCheckingWhapi(false);
+    }
+  };
+
+  const handleCheckMcpStatus = async () => {
+    setCheckingMcp(true);
+    try {
+      const res = await fetch('/api/mcp');
+      const data = await res.json();
+      if (!res.ok || !data?.configured) {
+        throw new Error(data?.message || 'No se pudo consultar el servidor MCP');
+      }
+      setMcpStatus({
+        ...data.configured,
+        toolsCount: data.toolsCount || 0,
+      });
+      toast.success('Estado del conector MCP actualizado');
+    } catch (err: any) {
+      toast.error(err.message || 'Error al verificar MCP');
+    } finally {
+      setCheckingMcp(false);
     }
   };
 
@@ -410,6 +437,121 @@ export default function Settings() {
                   </p>
                   <p>
                     En el panel de Whapi.cloud, activa el webhook apuntando a la URL superior para el evento <span className="font-mono text-slate-700">messages.post</span> y agrega opcionalmente el encabezado <span className="font-mono text-slate-700">X-Whapi-Secret</span>.
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          {/* MCP Connector (AI Agents) Card */}
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.07 }}
+          >
+            <Card className="border-none shadow-sm bg-white rounded-[2.5rem] overflow-hidden">
+              <CardHeader className="border-b border-slate-50 p-8">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="h-12 w-12 rounded-2xl bg-violet-500/10 flex items-center justify-center text-violet-600">
+                      <Cpu className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <CardTitle className="text-xs font-black uppercase tracking-widest text-slate-900">Conector MCP (Agentes IA)</CardTitle>
+                      <CardDescription className="text-xs font-medium text-slate-400">Permite que agentes IA publiquen notas completas, importen desde Facebook o YouTube y gestionen artículos.</CardDescription>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={checkingMcp}
+                    onClick={handleCheckMcpStatus}
+                    className="h-10 rounded-xl border-violet-200 bg-white hover:bg-violet-50 text-violet-700 font-black uppercase text-[10px] tracking-wider px-4 shadow-sm shrink-0"
+                  >
+                    <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", checkingMcp && "animate-spin")} />
+                    {checkingMcp ? 'Verificando...' : 'Verificar estado'}
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="p-8 space-y-5">
+                <div className="p-4 bg-violet-50/60 rounded-2xl border border-violet-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-violet-900">Endpoint MCP (Streamable HTTP)</p>
+                    <p className="text-[11px] font-mono text-violet-800 truncate select-all">
+                      {typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : '/api/mcp'}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      const url = `${window.location.origin}/api/mcp`;
+                      navigator.clipboard.writeText(url);
+                      toast.success('URL del servidor MCP copiada');
+                    }}
+                    className="h-8 rounded-lg text-violet-700 hover:text-violet-900 hover:bg-violet-100 text-[10px] font-black uppercase tracking-wider shrink-0"
+                  >
+                    <Copy className="mr-1 h-3.5 w-3.5" />
+                    Copiar URL
+                  </Button>
+                </div>
+
+                {mcpStatus && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {[
+                      { label: 'API Key MCP', ok: mcpStatus.mcpApiKey, required: true, hint: 'MCP_API_KEY' },
+                      { label: 'Gemini AI', ok: mcpStatus.gemini, required: false, hint: 'GEMINI_API_KEY' },
+                      { label: 'ImgBB (imágenes)', ok: mcpStatus.imgbb, required: false, hint: 'IMGBB_API_KEY' },
+                    ].map((item) => (
+                      <div
+                        key={item.hint}
+                        className={cn(
+                          "flex items-start gap-2.5 p-3 rounded-xl border text-[11px]",
+                          item.ok
+                            ? "bg-emerald-50/50 border-emerald-200 text-emerald-900"
+                            : item.required
+                              ? "bg-red-50/60 border-red-200 text-red-900"
+                              : "bg-amber-50/60 border-amber-200 text-amber-900"
+                        )}
+                      >
+                        {item.ok ? (
+                          <Check className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                        ) : (
+                          <AlertTriangle className={cn("h-4 w-4 shrink-0 mt-0.5", item.required ? "text-red-500" : "text-amber-500")} />
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-bold leading-tight">{item.label}</p>
+                          <p className="text-[9px] font-mono opacity-75 truncate">{item.hint}</p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'publish_article',
+                    'import_facebook_article',
+                    'import_youtube_article',
+                    'sync_youtube_channel',
+                    'list_categories',
+                    'list_recent_articles',
+                    'update_article',
+                    'delete_article',
+                  ].map((tool) => (
+                    <span
+                      key={tool}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-mono text-[10px] font-bold"
+                    >
+                      {tool}
+                    </span>
+                  ))}
+                </div>
+
+                <div className="text-[11px] text-slate-500 leading-relaxed space-y-1.5 pl-1">
+                  <p>
+                    Configura <span className="font-mono text-slate-700">MCP_API_KEY</span> en Vercel Environment Variables (tipo Secret) y autentica tu cliente MCP con el encabezado <span className="font-mono text-slate-700">Authorization: Bearer &lt;MCP_API_KEY&gt;</span> (o <span className="font-mono text-slate-700">X-API-Key</span> / <span className="font-mono text-slate-700">?apiKey=</span>).
                   </p>
                 </div>
               </CardContent>

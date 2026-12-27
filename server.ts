@@ -6,6 +6,7 @@ import axios from "axios";
 import * as cheerio from "cheerio";
 import fs from "fs";
 import whapiWebhookHandler from "./api/webhook-whapi";
+import mcpHandler from "./api/mcp";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -344,6 +345,9 @@ async function startServer() {
   // Whapi.cloud (WhatsApp -> Articles) Webhook endpoints
   app.get("/api/webhook-whapi", whapiWebhookHandler);
   app.post("/api/webhook-whapi", whapiWebhookHandler);
+
+  // Remote Streamable HTTP MCP Server for AI Agents
+  app.all("/api/mcp", mcpHandler);
 
   // Facebook Webhook Handshake for Meta for Developers / Zapier / Make
   app.get("/api/webhook-facebook", (req, res) => {
