@@ -6,7 +6,50 @@ export default async function handler(req: any, res: any) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { url } = req.query;
+  const { url, videoId } = req.query;
+
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    'Accept-Language': 'es-MX,es;q=0.9,en;q=0.8',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+  };
+
+  const extractExactYouTubeDate = (html: string): string | null => {
+    if (!html) return null;
+    const candidates = [
+      html.match(/"startTimestamp":"([^"]+)"/)?.[1],
+      html.match(/"publishDate":"([^"]+)"/)?.[1],
+      html.match(/"uploadDate":"([^"]+)"/)?.[1],
+      html.match(/itemprop="datePublished"\s+content="([^"]+)"/)?.[1],
+      html.match(/itemprop="uploadDate"\s+content="([^"]+)"/)?.[1],
+    ];
+    for (const c of candidates) {
+      if (c && !isNaN(Date.parse(c))) {
+        return new Date(Date.parse(c)).toISOString();
+      }
+    }
+    return null;
+  };
+
+  // Single-video exact publication date lookup
+  if (videoId && typeof videoId === 'string') {
+    const cleanId = videoId.trim();
+    if (!/^[\w-]{11}$/.test(cleanId)) {
+      return res.status(400).json({ error: "Invalid YouTube videoId" });
+    }
+    try {
+      const watchRes = await axios.get(`https://www.youtube.com/watch?v=${cleanId}`, {
+        headers,
+        timeout: 8000,
+      });
+      const publishedAt = extractExactYouTubeDate(typeof watchRes.data === 'string' ? watchRes.data : '');
+      return res.status(200).json({ videoId: cleanId, publishedAt });
+    } catch (err: any) {
+      console.warn("YouTube single video date fetch failed:", err.message);
+      return res.status(200).json({ videoId: cleanId, publishedAt: null });
+    }
+  }
+
   if (!url || typeof url !== 'string') {
     return res.status(400).json({ error: "YouTube URL is required" });
   }
@@ -36,15 +79,9 @@ export default async function handler(req: any, res: any) {
     const videosUrl = `${cleanUrl}/videos`;
     const streamsUrl = `${cleanUrl}/streams`;
 
-    const headers = {
-      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      'Accept-Language': 'es-MX,es;q=0.9,en;q=0.8',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-    };
-
     const parseRelativeDate = (str: string): number => {
       if (!str) return 0;
-      const lower = str.toLowerCase();
+      const lower = str.toLowerCase().replace(/\u00a0/g, ' ').trim();
       const timestamp = Date.parse(str);
       if (!isNaN(timestamp)) return timestamp;
 
@@ -56,23 +93,37 @@ export default async function handler(req: any, res: any) {
       const MONTH = 30 * DAY;
       const YEAR = 365 * DAY;
 
-      const timeMatch = lower.match(/(?:hace|hace\s+un|hace\s+una)?\s*(\d+)?\s*(segundo|minuto|hora|d[íi]a|semana|mes|a[ñn]o)/);
-      let num = 1;
-      let unit = "";
-      if (timeMatch) {
-        if (timeMatch[1]) num = parseInt(timeMatch[1], 10);
-        unit = timeMatch[2];
-      } else {
-        const fallbackNum = lower.match(/hace\s+(\d+)/);
-        if (fallbackNum) num = parseInt(fallbackNum[1], 10);
+      // Spanish full & abbreviated: "hace 2 m", "Transmitido hace 3 m", "hace 1 a", "hace 2 sem", "hace 10 min", "hace 4 h", "hace 5 d"
+      const esMatch = lower.match(
+        /hace\s+(\d+|un|una)\s*(segundos?|seg|minutos?|min|horas?|hor|hr|h|d[íi]as?|d|semanas?|sem|meses|mes|m|a[ñn]os?|a)(?=\b|$)/i
+      );
+      if (esMatch) {
+        const num = esMatch[1] === 'un' || esMatch[1] === 'una' ? 1 : parseInt(esMatch[1], 10) || 1;
+        const unit = esMatch[2];
+        if (unit.startsWith('seg')) return now - num * 1000;
+        if (unit.startsWith('min')) return now - num * MINUTE;
+        if (unit === 'h' || unit.startsWith('hor') || unit === 'hr') return now - num * HOUR;
+        if (unit.startsWith('d')) return now - num * DAY;
+        if (unit.startsWith('sem')) return now - num * WEEK;
+        if (unit === 'm' || unit.startsWith('mes')) return now - num * MONTH;
+        if (unit === 'a' || unit.startsWith('a')) return now - num * YEAR;
       }
 
-      if (unit.startsWith("seg") || unit.startsWith("min")) return now - num * MINUTE;
-      if (unit.startsWith("hor")) return now - num * HOUR;
-      if (unit.startsWith("d")) return now - num * DAY;
-      if (unit.startsWith("sem")) return now - num * WEEK;
-      if (unit.startsWith("mes")) return now - num * MONTH;
-      if (unit.startsWith("a")) return now - num * YEAR;
+      // English full & abbreviated: "2 months ago", "Streamed 3 mo ago", "1 year ago", "5 days ago"
+      const enMatch = lower.match(
+        /(\d+|a|an)\s*(seconds?|sec|minutes?|min|hours?|hr|h|days?|d|weeks?|wk|w|months?|mo|years?|yr|y)\s+ago(?=\b|$)/i
+      );
+      if (enMatch) {
+        const num = enMatch[1] === 'a' || enMatch[1] === 'an' ? 1 : parseInt(enMatch[1], 10) || 1;
+        const unit = enMatch[2];
+        if (unit.startsWith('sec')) return now - num * 1000;
+        if (unit.startsWith('min')) return now - num * MINUTE;
+        if (unit === 'h' || unit.startsWith('hour') || unit === 'hr') return now - num * HOUR;
+        if (unit.startsWith('d')) return now - num * DAY;
+        if (unit.startsWith('w')) return now - num * WEEK;
+        if (unit === 'mo' || unit.startsWith('month')) return now - num * MONTH;
+        if (unit.startsWith('y')) return now - num * YEAR;
+      }
 
       return now - 100 * DAY;
     };
@@ -195,9 +246,42 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    // Sort all videos chronologically (newest first)
+    // Enrich recent videos with exact ISO publishedAt timestamps from the channel RSS feed
+    if (channelId && videos.length > 0) {
+      try {
+        const feedUrl = `https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`;
+        const feedRes = await axios.get(encodeURI(feedUrl), { headers, timeout: 6000 });
+        const $feed = cheerio.load(feedRes.data, { xmlMode: true });
+        const rssDates = new Map<string, string>();
+        $feed('entry').each((_, entry) => {
+          const $entry = $feed(entry);
+          let vId = $entry.find('yt\\:videoId').text() || $entry.find('videoId').text();
+          if (!vId) {
+            const idText = $entry.find('id').text() || '';
+            const m = idText.match(/yt:video:(.+)/);
+            if (m) vId = m[1];
+          }
+          const pub = $entry.find('published').text();
+          if (vId && pub && !isNaN(Date.parse(pub))) {
+            rssDates.set(vId, new Date(Date.parse(pub)).toISOString());
+          }
+        });
+        for (const v of videos) {
+          const exact = rssDates.get(v.id);
+          if (exact) v.publishedAt = exact;
+        }
+      } catch {
+        // RSS enrichment is best-effort
+      }
+    }
+
+    // Sort all videos chronologically (newest first), preferring exact ISO publishedAt
     if (videos.length > 0) {
-      videos.sort((a, b) => parseRelativeDate(b.published) - parseRelativeDate(a.published));
+      videos.sort((a, b) => {
+        const ta = a.publishedAt ? Date.parse(a.publishedAt) : parseRelativeDate(a.published);
+        const tb = b.publishedAt ? Date.parse(b.publishedAt) : parseRelativeDate(b.published);
+        return tb - ta;
+      });
     }
 
     // 2. Fallback attempt: fetch channel root if 0 videos

@@ -1,4 +1,4 @@
-import { collection, getDocs, addDoc, Timestamp, query, orderBy, limit } from "firebase/firestore";
+import { collection, getDocs, addDoc, Timestamp, query, where } from "firebase/firestore";
 import { db } from "@/firebase";
 import { Article } from "@/types";
 import { dataCache } from "./dataCache";
@@ -25,8 +25,8 @@ export function extractYouTubeId(url?: string): string | null {
 }
 
 /**
- * Converts YouTube relative date strings ("hace 2 horas", "hace 3 días", etc.)
- * or standard timestamps into epoch milliseconds.
+ * Converts YouTube relative date strings ("hace 2 m", "hace 3 meses", "2 months ago", etc.)
+ * or ISO timestamps into epoch milliseconds.
  */
 export function parseYouTubePublishedToMillis(str?: string): number {
   if (!str) return Date.now();
@@ -38,7 +38,7 @@ export function parseYouTubePublishedToMillis(str?: string): number {
     return parsedDirect;
   }
 
-  const lower = trimmed.toLowerCase();
+  const lower = trimmed.toLowerCase().replace(/\u00a0/g, ' ');
   const now = Date.now();
   const MINUTE = 60 * 1000;
   const HOUR = 60 * MINUTE;
@@ -47,20 +47,36 @@ export function parseYouTubePublishedToMillis(str?: string): number {
   const MONTH = 30 * DAY;
   const YEAR = 365 * DAY;
 
-  const timeMatch = lower.match(/hace\s+(\d+|un|una)?\s*(segundo|minuto|hora|d[íi]a|semana|mes|a[ñn]o)/i);
-  if (timeMatch) {
-    let num = 1;
-    if (timeMatch[1]) {
-      const parsedNum = parseInt(timeMatch[1], 10);
-      if (!isNaN(parsedNum)) num = parsedNum;
-    }
-    const unit = timeMatch[2].toLowerCase();
-    if (unit.startsWith('seg') || unit.startsWith('min')) return now - num * MINUTE;
-    if (unit.startsWith('hor')) return now - num * HOUR;
+  // Spanish full & abbreviated: "Transmitido hace 2 m", "hace 3 meses", "hace 1 a", "hace 2 sem", "hace 5 d", "hace 4 h", "hace 10 min"
+  const esMatch = lower.match(
+    /hace\s+(\d+|un|una)\s*(segundos?|seg|minutos?|min|horas?|hor|hr|h|d[íi]as?|d|semanas?|sem|meses|mes|m|a[ñn]os?|a)(?=\b|$)/i
+  );
+  if (esMatch) {
+    const num = esMatch[1] === 'un' || esMatch[1] === 'una' ? 1 : parseInt(esMatch[1], 10) || 1;
+    const unit = esMatch[2];
+    if (unit.startsWith('seg')) return now - num * 1000;
+    if (unit.startsWith('min')) return now - num * MINUTE;
+    if (unit === 'h' || unit.startsWith('hor') || unit === 'hr') return now - num * HOUR;
     if (unit.startsWith('d')) return now - num * DAY;
     if (unit.startsWith('sem')) return now - num * WEEK;
-    if (unit.startsWith('mes')) return now - num * MONTH;
-    if (unit.startsWith('a')) return now - num * YEAR;
+    if (unit === 'm' || unit.startsWith('mes')) return now - num * MONTH;
+    if (unit === 'a' || unit.startsWith('a')) return now - num * YEAR;
+  }
+
+  // English full & abbreviated: "2 months ago", "Streamed 3 mo ago", "1 year ago", "5 days ago"
+  const enMatch = lower.match(
+    /(\d+|a|an)\s*(seconds?|sec|minutes?|min|hours?|hr|h|days?|d|weeks?|wk|w|months?|mo|years?|yr|y)\s+ago(?=\b|$)/i
+  );
+  if (enMatch) {
+    const num = enMatch[1] === 'a' || enMatch[1] === 'an' ? 1 : parseInt(enMatch[1], 10) || 1;
+    const unit = enMatch[2];
+    if (unit.startsWith('sec')) return now - num * 1000;
+    if (unit.startsWith('min')) return now - num * MINUTE;
+    if (unit === 'h' || unit.startsWith('hour') || unit === 'hr') return now - num * HOUR;
+    if (unit.startsWith('d')) return now - num * DAY;
+    if (unit.startsWith('w')) return now - num * WEEK;
+    if (unit === 'mo' || unit.startsWith('month')) return now - num * MONTH;
+    if (unit.startsWith('y')) return now - num * YEAR;
   }
 
   return now;
@@ -132,6 +148,7 @@ export async function syncYouTubeVideosToArticles(
       title: string;
       videoUrl: string;
       published: string;
+      publishedAt?: string;
       thumbnail: string;
       isLiveStream?: boolean;
       type?: 'stream' | 'video';
@@ -142,27 +159,24 @@ export async function syncYouTubeVideosToArticles(
       return { success: true, addedCount: 0, totalProcessed: 0, alreadyExistedCount: 0 };
     }
 
-    // 2. Fetch existing articles from Firestore to obtain known YouTube video IDs
-    const existingSnap = await getDocs(
-      query(collection(db, 'articles'), orderBy('createdAt', 'desc'), limit(50))
-    );
-
+    // 2. Query Firestore EXACTLY for candidate youtubeVideoIds (chunks of 30)
+    // so older videos are never re-imported even after 50+ newer articles exist,
+    // and zero reads are wasted on unrelated news articles.
     const existingVideoIds = new Set<string>();
-    const existingSlugs = new Set<string>();
-
-    existingSnap.docs.forEach((d) => {
-      const art = d.data() as Article;
-      if (art.slug) existingSlugs.add(art.slug.toLowerCase());
-      if (art.youtubeVideoId) existingVideoIds.add(art.youtubeVideoId);
-      if (art.videoUrl) {
-        const idFromUrl = extractYouTubeId(art.videoUrl);
-        if (idFromUrl) existingVideoIds.add(idFromUrl);
-      }
-    });
+    const candidateIds = Array.from(new Set(ytVideos.map((v) => v.id).filter(Boolean)));
+    for (let i = 0; i < candidateIds.length; i += 30) {
+      const chunk = candidateIds.slice(i, i + 30);
+      const existingSnap = await getDocs(
+        query(collection(db, 'articles'), where('youtubeVideoId', 'in', chunk))
+      );
+      existingSnap.docs.forEach((d) => {
+        const art = d.data() as Article;
+        if (art.youtubeVideoId) existingVideoIds.add(art.youtubeVideoId);
+      });
+    }
 
     // Also check local cache
     dataCache.articles.forEach((art) => {
-      if (art.slug) existingSlugs.add(art.slug.toLowerCase());
       if (art.youtubeVideoId) existingVideoIds.add(art.youtubeVideoId);
       if (art.videoUrl) {
         const idFromUrl = extractYouTubeId(art.videoUrl);
@@ -184,11 +198,27 @@ export async function syncYouTubeVideosToArticles(
       }
     }
 
-    // 4. Save new articles to Firestore sequentially
+    // 4. Save new articles to Firestore preserving their ORIGINAL YouTube publication date
     for (const video of toCreate) {
       try {
         const isLive = Boolean(video.isLiveStream);
-        const publishMillis = parseYouTubePublishedToMillis(video.published);
+        let publishMillis = video.publishedAt ? Date.parse(video.publishedAt) : NaN;
+        if (isNaN(publishMillis)) {
+          try {
+            const dateRes = await fetch(`/api/youtube-channel-videos?videoId=${encodeURIComponent(video.id)}`);
+            if (dateRes.ok) {
+              const dateJson = await dateRes.json();
+              if (dateJson?.publishedAt && !isNaN(Date.parse(dateJson.publishedAt))) {
+                publishMillis = Date.parse(dateJson.publishedAt);
+              }
+            }
+          } catch {
+            // Fall back to relative date parser below
+          }
+        }
+        if (isNaN(publishMillis)) {
+          publishMillis = parseYouTubePublishedToMillis(video.published);
+        }
         const slug = generateArticleSlug(video.title, video.id);
 
         const summary = isLive

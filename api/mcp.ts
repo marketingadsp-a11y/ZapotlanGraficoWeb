@@ -567,12 +567,30 @@ function extractYouTubeId(input: string): string | null {
   return match ? match[1] : null;
 }
 
+function extractExactYouTubeDate(html: string): string | undefined {
+  if (!html) return undefined;
+  const candidates = [
+    html.match(/"startTimestamp":"([^"]+)"/)?.[1],
+    html.match(/"publishDate":"([^"]+)"/)?.[1],
+    html.match(/"uploadDate":"([^"]+)"/)?.[1],
+    html.match(/itemprop="datePublished"\s+content="([^"]+)"/)?.[1],
+    html.match(/itemprop="uploadDate"\s+content="([^"]+)"/)?.[1],
+  ];
+  for (const c of candidates) {
+    if (c && !isNaN(Date.parse(c))) {
+      return new Date(Date.parse(c)).toISOString();
+    }
+  }
+  return undefined;
+}
+
 async function fetchYouTubeVideoMeta(videoUrl: string, videoId: string) {
   const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
   let title = "";
   let description = "";
   let thumbnail = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
   let authorName = "";
+  let publishedAt: string | undefined;
   const isShort = videoUrl.toLowerCase().includes("/shorts/");
   let isLive = videoUrl.toLowerCase().includes("/live/");
 
@@ -599,7 +617,8 @@ async function fetchYouTubeVideoMeta(videoUrl: string, videoId: string) {
       },
       timeout: 8000,
     });
-    const $ = cheerio.load(typeof htmlRes.data === "string" ? htmlRes.data : "");
+    const rawHtml = typeof htmlRes.data === "string" ? htmlRes.data : "";
+    const $ = cheerio.load(rawHtml);
     if (!title) {
       title = ($('meta[property="og:title"]').attr("content") || $("title").text() || "")
         .replace(/\s*-\s*YouTube\s*$/i, "")
@@ -609,7 +628,8 @@ async function fetchYouTubeVideoMeta(videoUrl: string, videoId: string) {
     description = ogDesc.trim();
     const ogImg = $('meta[property="og:image"]').attr("content") || "";
     if (ogImg) thumbnail = ogImg.trim();
-    if (typeof htmlRes.data === "string" && htmlRes.data.includes('"isLiveContent":true')) {
+    publishedAt = extractExactYouTubeDate(rawHtml);
+    if (rawHtml.includes('"isLiveContent":true')) {
       isLive = true;
     }
   } catch (err: any) {
@@ -623,6 +643,7 @@ async function fetchYouTubeVideoMeta(videoUrl: string, videoId: string) {
     description,
     thumbnail,
     authorName,
+    publishedAt,
     isShort,
     isLive,
   };
@@ -1212,6 +1233,7 @@ async function executeTool(name: string, args: any) {
         videoAspectRatio: meta.isShort ? "vertical" : "horizontal",
         slug,
         metaDescription: aiData.metaDescription || summary,
+        createdAtIso: meta.publishedAt,
         youtubeVideoId: videoId,
         isLiveStream: isLive,
         source: "mcp-youtube",
@@ -1258,6 +1280,7 @@ async function executeTool(name: string, args: any) {
         }\n\nTe compartimos la cobertura audiovisual de este acontecimiento ocurrido en Zapotlán el Grande y municipios del sur de Jalisco.\n\n[Ver en el canal oficial de YouTube de Zapotlán Gráfico](${v.videoUrl})`;
 
         const slug = `${cleanSlugBase(v.title, "video-reportaje")}-${v.id.slice(0, 8).toLowerCase()}`;
+        const meta = await fetchYouTubeVideoMeta(v.videoUrl, v.id);
         const created = await createArticleDoc({
           title: v.title.trim() || `Video ${v.id}`,
           summary,
@@ -1272,6 +1295,7 @@ async function executeTool(name: string, args: any) {
           videoAspectRatio: "horizontal",
           slug,
           metaDescription: summary,
+          createdAtIso: meta.publishedAt,
           youtubeVideoId: v.id,
           isLiveStream: v.isLiveStream,
           source: "mcp-youtube-sync",
