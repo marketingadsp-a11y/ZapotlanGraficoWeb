@@ -39,10 +39,10 @@ export default function YouTubeAutoSync() {
         performSync(true);
       }, 1500);
 
-      // Periodically check every 5 minutes while user has page open
+      // Periodically check every 15 minutes while admin has panel open
       const interval = setInterval(() => {
         performSync(false);
-      }, 5 * 60 * 1000);
+      }, 15 * 60 * 1000);
 
       return () => {
         clearTimeout(initialTimer);

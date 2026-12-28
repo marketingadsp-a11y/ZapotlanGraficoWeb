@@ -139,6 +139,15 @@ async function fetchSiteCategories(): Promise<string[]> {
   return FALLBACK_CATEGORIES;
 }
 
+function formatUpstreamError(err: any): string {
+  const status = err?.response?.status;
+  const apiMsg = err?.response?.data?.error?.message || "";
+  if (status === 429 || String(apiMsg).toLowerCase().includes("quota exceeded")) {
+    return "Cuota diaria de Firebase Firestore excedida (HTTP 429 RESOURCE_EXHAUSTED). Espera el reinicio diario o cambia el proyecto Firebase al plan Blaze.";
+  }
+  return apiMsg || err?.message || "Error interno";
+}
+
 async function getImgbbApiKey(): Promise<string> {
   const envKey = (process.env.IMGBB_API_KEY || process.env.VITE_IMGBB_API_KEY || "").trim();
   if (envKey) return envKey;
@@ -147,9 +156,19 @@ async function getImgbbApiKey(): Promise<string> {
     const siteKey = res.data?.fields?.imgbbApiKey?.stringValue?.trim();
     if (siteKey) return siteKey;
   } catch (err: any) {
-    console.warn("[MCP] Could not read imgbbApiKey from config/site:", err.message);
+    console.warn("[MCP] Could not read imgbbApiKey from config/site:", err?.response?.status || err.message);
   }
   return "";
+}
+
+async function checkFirestoreQuotaStatus(): Promise<"ok" | "quota_exceeded" | "error"> {
+  try {
+    await axios.get(`${FIRESTORE_BASE_URL}/config/site?mask.fieldPaths=siteName`, { timeout: 4000 });
+    return "ok";
+  } catch (err: any) {
+    if (err?.response?.status === 429) return "quota_exceeded";
+    return "error";
+  }
 }
 
 async function uploadBufferToImgBB(
@@ -1422,7 +1441,7 @@ async function handleRpcMessage(msg: any): Promise<any | null> {
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: `Error: ${toolErr?.message || "Tool execution failed"}` }],
+            content: [{ type: "text", text: `Error: ${formatUpstreamError(toolErr)}` }],
             isError: true,
           },
         };
@@ -1459,15 +1478,19 @@ export default async function handler(req: any, res: any) {
     if (accept.includes("text/event-stream")) {
       return res.status(405).json({ error: "SSE GET stream not supported in stateless mode" });
     }
-    const imgbbKey = await getImgbbApiKey();
+    const [imgbbKey, firestoreStatus] = await Promise.all([
+      getImgbbApiKey(),
+      checkFirestoreQuotaStatus(),
+    ]);
     return res.status(200).json({
-      status: "online",
+      status: firestoreStatus === "quota_exceeded" ? "degraded" : "online",
       name: SERVER_INFO.name,
       version: SERVER_INFO.version,
       transport: "streamable-http",
       authRequired: true,
       toolsCount: MCP_TOOLS.length,
       tools: MCP_TOOLS.map((t) => t.name),
+      firestoreStatus,
       configured: {
         mcpApiKey: Boolean((process.env.MCP_API_KEY || "").trim()),
         gemini: Boolean((process.env.GEMINI_API_KEY || "").trim()),

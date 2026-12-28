@@ -37,10 +37,10 @@ export default function FacebookAutoSync() {
         performSync();
       }, 3500);
 
-      // Periodic check every 5 minutes while user has page open
+      // Periodic check every 15 minutes while admin has panel open
       const interval = setInterval(() => {
         performSync();
-      }, 5 * 60 * 1000);
+      }, 15 * 60 * 1000);
 
       return () => {
         clearTimeout(initialTimer);

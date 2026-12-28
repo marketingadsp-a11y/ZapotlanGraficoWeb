@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { collection, query, orderBy, onSnapshot } from 'firebase/firestore';
+import { collection, query, orderBy, limit, onSnapshot } from 'firebase/firestore';
 import { db } from '@/firebase';
 import { Article } from '@/types';
 import PublicLayout from '@/components/Layout';
@@ -43,7 +43,8 @@ export default function Noticias() {
   useEffect(() => {
     const q = query(
       collection(db, 'articles'),
-      orderBy('createdAt', 'desc')
+      orderBy('createdAt', 'desc'),
+      limit(60)
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {

@@ -40,8 +40,6 @@ export default function App() {
     <AuthProvider>
       <SettingsProvider>
         <BrowserRouter>
-          <YouTubeAutoSync />
-          <FacebookAutoSync />
           <ScrollToTop />
           <Routes>
             {/* Public Routes */}
@@ -63,6 +61,8 @@ export default function App() {
               path="/admin/*" 
               element={
                 <PrivateRoute>
+                  <YouTubeAutoSync />
+                  <FacebookAutoSync />
                   <Routes>
                     <Route path="dashboard" element={<Dashboard />} />
                     <Route path="articulos" element={<ArticleList />} />

@@ -13,7 +13,7 @@ export interface FacebookSyncResult {
 
 let syncInProgress = false;
 let lastSyncTimestamp = 0;
-const MIN_SYNC_INTERVAL_MS = 3 * 60 * 1000; // 3 minutes cooldown
+const MIN_SYNC_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes cooldown
 
 export function isFacebookSyncInProgress(): boolean {
   return syncInProgress;
@@ -102,7 +102,7 @@ export async function syncFacebookPostsToArticles(
 
     // 2. Fetch existing Facebook articles to prevent duplicate insertions
     const existingSnap = await getDocs(
-      query(collection(db, 'articles'), orderBy('createdAt', 'desc'), limit(150))
+      query(collection(db, 'articles'), orderBy('createdAt', 'desc'), limit(50))
     );
 
     const existingPostIds = new Set<string>();

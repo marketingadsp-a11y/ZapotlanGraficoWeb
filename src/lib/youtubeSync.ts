@@ -13,7 +13,7 @@ export interface SyncResult {
 
 let syncInProgress = false;
 let lastSyncTimestamp = 0;
-const MIN_SYNC_INTERVAL_MS = 3 * 60 * 1000; // 3 minutes cooldown for automatic background sync
+const MIN_SYNC_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes cooldown for automatic background sync
 
 /**
  * Extracts the 11-character YouTube video ID from any YouTube URL format.
@@ -144,7 +144,7 @@ export async function syncYouTubeVideosToArticles(
 
     // 2. Fetch existing articles from Firestore to obtain known YouTube video IDs
     const existingSnap = await getDocs(
-      query(collection(db, 'articles'), orderBy('createdAt', 'desc'), limit(150))
+      query(collection(db, 'articles'), orderBy('createdAt', 'desc'), limit(50))
     );
 
     const existingVideoIds = new Set<string>();

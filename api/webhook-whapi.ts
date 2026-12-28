@@ -489,6 +489,15 @@ async function fetchSiteCategories(): Promise<string[]> {
   return FALLBACK_CATEGORIES;
 }
 
+function formatUpstreamError(err: any): string {
+  const status = err?.response?.status;
+  const apiMsg = err?.response?.data?.error?.message || "";
+  if (status === 429 || String(apiMsg).toLowerCase().includes("quota exceeded")) {
+    return "Cuota diaria de Firebase Firestore excedida (HTTP 429 RESOURCE_EXHAUSTED). Espera el reinicio diario o cambia Firebase al plan Blaze.";
+  }
+  return String(apiMsg || err?.message || "Error interno").slice(0, 180);
+}
+
 async function getImgbbApiKey(): Promise<string> {
   const envKey = (process.env.IMGBB_API_KEY || process.env.VITE_IMGBB_API_KEY || "").trim();
   if (envKey) return envKey;
@@ -498,7 +507,7 @@ async function getImgbbApiKey(): Promise<string> {
     const siteKey = res.data?.fields?.imgbbApiKey?.stringValue?.trim();
     if (siteKey) return siteKey;
   } catch (err: any) {
-    console.warn("[Whapi] Could not read imgbbApiKey from config/site:", err.message);
+    console.warn("[Whapi] Could not read imgbbApiKey from config/site:", err?.response?.status || err.message);
   }
   return "";
 }
@@ -1297,15 +1306,16 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
       imagesCount: imageUrls.length,
     };
   } catch (err: any) {
+    const friendlyError = formatUpstreamError(err);
     console.error(`[Whapi] Error publishing message ${messageId}:`, err?.response?.data || err.message);
     await sendWhapiReply(
       chatId,
-      `❌ *No se pudo publicar el artículo*\nDetalle: ${String(err.message || "Error interno").slice(0, 180)}`
+      `❌ *No se pudo publicar el artículo*\nDetalle: ${friendlyError}`
     );
     return {
       messageId,
       status: "error",
-      reason: err.message || "Internal error",
+      reason: friendlyError,
     };
   }
 }
