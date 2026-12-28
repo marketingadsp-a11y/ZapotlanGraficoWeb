@@ -3,6 +3,7 @@ import { collection, query, orderBy, limit, onSnapshot, getDocs } from 'firebase
 import { db } from '@/firebase';
 import { Article } from '@/types';
 import AdminLayout from '@/components/AdminLayout';
+import FirebaseQuotaCard from '@/components/admin/FirebaseQuotaCard';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Eye, MessageCircle, FileText, Clock, ArrowUpRight, Users } from 'lucide-react';
 import { format } from 'date-fns';
@@ -21,18 +22,22 @@ export default function Dashboard() {
   useEffect(() => {
     // Fetch total stats
     const fetchStats = async () => {
-      const articlesSnap = await getDocs(collection(db, 'articles'));
-      let views = 0;
-      let interactions = 0;
-      articlesSnap.forEach(doc => {
-        views += doc.data().views || 0;
-        interactions += doc.data().interactions || 0;
-      });
-      setStats({
-        totalArticles: articlesSnap.size,
-        totalViews: views,
-        totalInteractions: interactions
-      });
+      try {
+        const articlesSnap = await getDocs(collection(db, 'articles'));
+        let views = 0;
+        let interactions = 0;
+        articlesSnap.forEach(doc => {
+          views += doc.data().views || 0;
+          interactions += doc.data().interactions || 0;
+        });
+        setStats({
+          totalArticles: articlesSnap.size,
+          totalViews: views,
+          totalInteractions: interactions
+        });
+      } catch (err) {
+        console.warn('Could not load dashboard article stats:', err);
+      }
     };
 
     fetchStats();
@@ -91,6 +96,8 @@ export default function Dashboard() {
             </motion.div>
           ))}
         </div>
+
+        <FirebaseQuotaCard />
 
         <div className="grid gap-8 lg:grid-cols-1">
           {/* Recent Articles */}

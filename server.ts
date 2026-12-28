@@ -7,6 +7,7 @@ import * as cheerio from "cheerio";
 import fs from "fs";
 import whapiWebhookHandler from "./api/webhook-whapi";
 import mcpHandler from "./api/mcp";
+import firebaseQuotaHandler from "./api/firebase-quota";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -348,6 +349,9 @@ async function startServer() {
 
   // Remote Streamable HTTP MCP Server for AI Agents
   app.all("/api/mcp", mcpHandler);
+
+  // Firebase Firestore daily quota monitoring endpoint (for Admin Dashboard)
+  app.get("/api/firebase-quota", firebaseQuotaHandler);
 
   // Facebook Webhook Handshake for Meta for Developers / Zapier / Make
   app.get("/api/webhook-facebook", (req, res) => {
