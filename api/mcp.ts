@@ -502,17 +502,75 @@ function cleanFacebookTitle(title: string): string {
   return isGenericFacebookText(cleaned) ? "" : cleaned;
 }
 
+function getImageDimensions(buf: Buffer | null): { width: number; height: number } | null {
+  if (!buf || buf.length < 24) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+    return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      const marker = buf[i + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+      }
+      const len = buf.readUInt16BE(i + 2);
+      if (len < 2) break;
+      i += 2 + len;
+    }
+  }
+  if (buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    const chunk = buf.toString("ascii", 12, 16);
+    if (chunk === "VP8X" && buf.length >= 30) {
+      return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+    }
+    if (chunk === "VP8 " && buf.length >= 30) {
+      return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    }
+    if (chunk === "VP8L" && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+  }
+  return null;
+}
+
+function resolveAspectRatio(params: {
+  explicit?: string;
+  videoDims?: { width: number; height: number } | null;
+  imageDims?: { width: number; height: number } | null;
+  url: string;
+}): "horizontal" | "vertical" {
+  if (params.explicit === "horizontal" || params.explicit === "vertical") {
+    return params.explicit;
+  }
+  if (params.videoDims && params.videoDims.width > 0 && params.videoDims.height > 0) {
+    return params.videoDims.height > params.videoDims.width ? "vertical" : "horizontal";
+  }
+  if (params.imageDims && params.imageDims.width > 0 && params.imageDims.height > 0) {
+    return params.imageDims.height > params.imageDims.width ? "vertical" : "horizontal";
+  }
+  const lower = (params.url || "").toLowerCase();
+  return lower.includes("/reel/") || lower.includes("/reels/") || lower.includes("/shorts/")
+    ? "vertical"
+    : "horizontal";
+}
+
 async function scrapeFacebookPost(url: string) {
   let isVideo = isFacebookVideoUrl(url);
-  let videoAspectRatio: "horizontal" | "vertical" | undefined = isVideo
-    ? url.toLowerCase().includes("/reel/") || url.toLowerCase().includes("/reels/")
-      ? "vertical"
-      : "horizontal"
-    : undefined;
   let finalUrl = url;
   let title = "";
   let description = "";
   let imageUrl = "";
+  let metaVideoDims: { width: number; height: number } | null = null;
+  let metaImageDims: { width: number; height: number } | null = null;
 
   try {
     const res = await axios.get(url, {
@@ -527,10 +585,6 @@ async function scrapeFacebookPost(url: string) {
     finalUrl = res?.request?.res?.responseUrl || url;
     if (isFacebookVideoUrl(finalUrl)) {
       isVideo = true;
-      videoAspectRatio =
-        finalUrl.toLowerCase().includes("/reel/") || finalUrl.toLowerCase().includes("/reels/")
-          ? "vertical"
-          : "horizontal";
     }
     const $ = cheerio.load(typeof res.data === "string" ? res.data : "");
     const rawTitle =
@@ -548,6 +602,14 @@ async function scrapeFacebookPost(url: string) {
       $('meta[name="twitter:image"]').attr("content") ||
       "";
 
+    const vw = Number($('meta[property="og:video:width"]').attr("content") || 0);
+    const vh = Number($('meta[property="og:video:height"]').attr("content") || 0);
+    if (vw > 0 && vh > 0) metaVideoDims = { width: vw, height: vh };
+
+    const iw = Number($('meta[property="og:image:width"]').attr("content") || 0);
+    const ih = Number($('meta[property="og:image:height"]').attr("content") || 0);
+    if (iw > 0 && ih > 0) metaImageDims = { width: iw, height: ih };
+
     title = cleanFacebookTitle(rawTitle);
     description = isGenericFacebookText(rawDesc) ? "" : rawDesc.trim();
     imageUrl = rawImg.trim();
@@ -555,7 +617,15 @@ async function scrapeFacebookPost(url: string) {
     console.warn("[MCP] Facebook scrape failed:", err.message);
   }
 
-  return { title, description, imageUrl, finalUrl, isVideo, videoAspectRatio };
+  const videoAspectRatio = isVideo
+    ? resolveAspectRatio({
+        videoDims: metaVideoDims,
+        imageDims: metaImageDims,
+        url: finalUrl || url,
+      })
+    : undefined;
+
+  return { title, description, imageUrl, finalUrl, isVideo, videoAspectRatio, metaVideoDims, metaImageDims };
 }
 
 function extractYouTubeId(input: string): string | null {
@@ -825,6 +895,11 @@ const MCP_TOOLS = [
         author: { type: "string", description: "Autor opcional." },
         useAi: { type: "boolean", description: "Usar Gemini AI para redactar/categorizar si está configurado. Default true." },
         uploadImageToImgbb: { type: "boolean", description: "Resubir og:image a ImgBB. Default true." },
+        videoAspectRatio: {
+          type: "string",
+          enum: ["horizontal", "vertical"],
+          description: "Orientación opcional del video. Si se omite, se detecta automáticamente por las dimensiones reales del video/portada.",
+        },
         allowDuplicate: { type: "boolean", description: "Permitir republicar si ya existe una nota con ese enlace. Default false." },
       },
       required: ["url"],
@@ -1110,14 +1185,21 @@ async function executeTool(name: string, args: any) {
 
       let imageUrl = "";
       let imageUploaded = false;
+      let downloadedImageDims: { width: number; height: number } | null = null;
       if (scraped.imageUrl) {
-        if (args?.uploadImageToImgbb !== false) {
+        const shouldDownload = args?.uploadImageToImgbb !== false || scraped.isVideo;
+        if (shouldDownload) {
           const buf = await downloadExternalImage(scraped.imageUrl);
           if (buf) {
-            const uploaded = await uploadBufferToImgBB(buf, `fb-${fbHash}`);
-            if (uploaded.url) {
-              imageUrl = uploaded.url;
-              imageUploaded = true;
+            downloadedImageDims = getImageDimensions(buf);
+            if (args?.uploadImageToImgbb !== false) {
+              const uploaded = await uploadBufferToImgBB(buf, `fb-${fbHash}`);
+              if (uploaded.url) {
+                imageUrl = uploaded.url;
+                imageUploaded = true;
+              } else {
+                imageUrl = scraped.imageUrl;
+              }
             } else {
               imageUrl = scraped.imageUrl;
             }
@@ -1128,6 +1210,15 @@ async function executeTool(name: string, args: any) {
           imageUrl = scraped.imageUrl;
         }
       }
+
+      const resolvedVideoAspectRatio = scraped.isVideo
+        ? resolveAspectRatio({
+            explicit: args?.videoAspectRatio,
+            videoDims: scraped.metaVideoDims,
+            imageDims: downloadedImageDims || scraped.metaImageDims,
+            url: scraped.finalUrl || url,
+          })
+        : undefined;
 
       const slug = `${cleanSlugBase(title, "publicacion-facebook")}-fb-${fbHash.slice(0, 6)}`;
       const created = await createArticleDoc({
@@ -1141,7 +1232,7 @@ async function executeTool(name: string, args: any) {
         imageUrl,
         imageUrls: imageUrl ? [imageUrl] : [],
         videoUrl: scraped.isVideo ? scraped.finalUrl || url : undefined,
-        videoAspectRatio: scraped.isVideo ? scraped.videoAspectRatio || "horizontal" : undefined,
+        videoAspectRatio: resolvedVideoAspectRatio,
         slug,
         metaDescription: aiData.metaDescription || summary,
         facebookPostId: `mcp-fb-${fbHash}`,

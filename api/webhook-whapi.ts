@@ -338,6 +338,65 @@ interface ScrapedFacebookPost {
   finalUrl: string;
   isVideo: boolean;
   videoAspectRatio?: "horizontal" | "vertical";
+  metaVideoDims?: { width: number; height: number } | null;
+  metaImageDims?: { width: number; height: number } | null;
+}
+
+function getImageDimensions(buf: Buffer | null): { width: number; height: number } | null {
+  if (!buf || buf.length < 24) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+    return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      const marker = buf[i + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+      }
+      const len = buf.readUInt16BE(i + 2);
+      if (len < 2) break;
+      i += 2 + len;
+    }
+  }
+  if (buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    const chunk = buf.toString("ascii", 12, 16);
+    if (chunk === "VP8X" && buf.length >= 30) {
+      return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+    }
+    if (chunk === "VP8 " && buf.length >= 30) {
+      return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    }
+    if (chunk === "VP8L" && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+  }
+  return null;
+}
+
+function resolveVideoAspectRatio(params: {
+  videoDims?: { width: number; height: number } | null;
+  imageDims?: { width: number; height: number } | null;
+  url: string;
+}): "horizontal" | "vertical" {
+  if (params.videoDims && params.videoDims.width > 0 && params.videoDims.height > 0) {
+    return params.videoDims.height > params.videoDims.width ? "vertical" : "horizontal";
+  }
+  if (params.imageDims && params.imageDims.width > 0 && params.imageDims.height > 0) {
+    return params.imageDims.height > params.imageDims.width ? "vertical" : "horizontal";
+  }
+  const lower = (params.url || "").toLowerCase();
+  return lower.includes("/reel/") || lower.includes("/reels/") || lower.includes("/shorts/")
+    ? "vertical"
+    : "horizontal";
 }
 
 async function scrapeFacebookPost(url: string): Promise<ScrapedFacebookPost> {
@@ -348,12 +407,8 @@ async function scrapeFacebookPost(url: string): Promise<ScrapedFacebookPost> {
     imageUrl: "",
     finalUrl: url,
     isVideo: baseVideo,
-    videoAspectRatio:
-      baseVideo && (url.toLowerCase().includes("/reel/") || url.toLowerCase().includes("/reels/"))
-        ? "vertical"
-        : baseVideo
-          ? "horizontal"
-          : undefined,
+    metaVideoDims: null,
+    metaImageDims: null,
   };
 
   try {
@@ -371,10 +426,6 @@ async function scrapeFacebookPost(url: string): Promise<ScrapedFacebookPost> {
     result.finalUrl = finalUrl;
     if (isFacebookVideoUrl(finalUrl)) {
       result.isVideo = true;
-      result.videoAspectRatio =
-        finalUrl.toLowerCase().includes("/reel/") || finalUrl.toLowerCase().includes("/reels/")
-          ? "vertical"
-          : "horizontal";
     }
 
     const $ = cheerio.load(typeof res.data === "string" ? res.data : "");
@@ -393,11 +444,27 @@ async function scrapeFacebookPost(url: string): Promise<ScrapedFacebookPost> {
       $('meta[name="twitter:image"]').attr("content") ||
       "";
 
+    const vw = Number($('meta[property="og:video:width"]').attr("content") || 0);
+    const vh = Number($('meta[property="og:video:height"]').attr("content") || 0);
+    if (vw > 0 && vh > 0) result.metaVideoDims = { width: vw, height: vh };
+
+    const iw = Number($('meta[property="og:image:width"]').attr("content") || 0);
+    const ih = Number($('meta[property="og:image:height"]').attr("content") || 0);
+    if (iw > 0 && ih > 0) result.metaImageDims = { width: iw, height: ih };
+
     result.title = cleanFacebookTitle(rawTitle);
     result.description = isGenericFacebookText(rawDesc) ? "" : rawDesc.trim();
     result.imageUrl = rawImg.trim();
   } catch (err: any) {
     console.warn("[Whapi] Facebook scrape failed, falling back to URL/preview:", err.message);
+  }
+
+  if (result.isVideo) {
+    result.videoAspectRatio = resolveVideoAspectRatio({
+      videoDims: result.metaVideoDims,
+      imageDims: result.metaImageDims,
+      url: result.finalUrl || url,
+    });
   }
 
   return result;
@@ -1167,9 +1234,11 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
     let imgbbErrorSample = "";
     let downloadFailedCount = 0;
 
+    let downloadedFbImageDims: { width: number; height: number } | null = null;
     if (detectedFbUrl && scrapedFb?.imageUrl) {
       const fbImgBuffer = await downloadExternalImage(scrapedFb.imageUrl);
       if (fbImgBuffer) {
+        downloadedFbImageDims = getImageDimensions(fbImgBuffer);
         const uploadResult = await uploadImageToImgBB(fbImgBuffer, `${dedupKey}-fb`);
         if (uploadResult.url) {
           imageUrls.push(uploadResult.url);
@@ -1235,7 +1304,11 @@ async function processSingleMessage(msg: WhapiMessage): Promise<ProcessResult> {
     if (detectedFbUrl && scrapedFb) {
       if (scrapedFb.isVideo) {
         formatted.videoUrl = scrapedFb.finalUrl || detectedFbUrl;
-        formatted.videoAspectRatio = scrapedFb.videoAspectRatio || "horizontal";
+        formatted.videoAspectRatio = resolveVideoAspectRatio({
+          videoDims: scrapedFb.metaVideoDims,
+          imageDims: downloadedFbImageDims || scrapedFb.metaImageDims,
+          url: scrapedFb.finalUrl || detectedFbUrl,
+        });
       }
       if (!formatted.content.includes(detectedFbUrl)) {
         formatted.content = `${formatted.content.trim()}\n\n---\n[Ver publicación original en Facebook](${detectedFbUrl})`;
