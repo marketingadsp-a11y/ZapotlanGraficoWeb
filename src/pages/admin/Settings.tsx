@@ -39,6 +39,7 @@ export default function Settings() {
   } | null>(null);
   const [generatedMcpKey, setGeneratedMcpKey] = useState('');
   const [showGeneratedMcpKey, setShowGeneratedMcpKey] = useState(false);
+  const [showImgbbKey, setShowImgbbKey] = useState(false);
 
   const handleGenerateMcpKey = () => {
     const bytes = new Uint8Array(32);
@@ -332,15 +333,40 @@ export default function Settings() {
               <CardContent className="p-8 space-y-4">
                 <div className="space-y-2">
                   <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-2">API Key de ImgBB</label>
-                  <div className="relative">
-                    <Key className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-300" />
-                    <Input 
-                      type="password"
-                      value={settings.imgbbApiKey || ''}
-                      onChange={(e) => setSettings(prev => ({ ...prev, imgbbApiKey: e.target.value }))}
-                      placeholder="Ingresa tu API Key de ImgBB..."
-                      className="h-14 pl-12 rounded-2xl border-slate-100 bg-slate-50 focus:bg-white text-xs font-mono transition-colors"
-                    />
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <Key className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-300" />
+                      <Input 
+                        type={showImgbbKey ? 'text' : 'password'}
+                        value={settings.imgbbApiKey || ''}
+                        onChange={(e) => setSettings(prev => ({ ...prev, imgbbApiKey: e.target.value }))}
+                        placeholder="Ingresa tu API Key de ImgBB..."
+                        className="h-14 pl-12 pr-12 rounded-2xl border-slate-100 bg-slate-50 focus:bg-white text-xs font-mono transition-colors"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowImgbbKey((v) => !v)}
+                        className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        title={showImgbbKey ? 'Ocultar API Key' : 'Mostrar API Key'}
+                        aria-label={showImgbbKey ? 'Ocultar API Key de ImgBB' : 'Mostrar API Key de ImgBB'}
+                      >
+                        {showImgbbKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {settings.imgbbApiKey && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          navigator.clipboard.writeText(settings.imgbbApiKey || '');
+                          toast.success('API Key de ImgBB copiada');
+                        }}
+                        className="h-14 rounded-2xl border-slate-200 bg-white hover:bg-slate-100 text-[10px] font-black uppercase tracking-wider px-4 shrink-0"
+                      >
+                        <Copy className="mr-1.5 h-3.5 w-3.5" />
+                        Copiar
+                      </Button>
+                    )}
                   </div>
                   <p className="text-[10px] text-slate-400 font-medium leading-relaxed pl-2">
                     Si no tienes una, regístrate de forma gratuita en <a href="https://api.imgbb.com/" target="_blank" rel="noopener noreferrer" className="text-[#00AEEF] underline font-bold hover:text-[#00AEEF]/80">api.imgbb.com</a> para obtener una clave de API. Las imágenes cargadas se almacenarán en tu cuenta de ImgBB.
