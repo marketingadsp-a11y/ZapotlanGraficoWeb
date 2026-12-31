@@ -118,6 +118,34 @@ function parseBody(rawBody: any): any {
   return rawBody;
 }
 
+/**
+ * Parses an ISO 8601 date/datetime string into a Firestore-safe UTC ISO string.
+ * For date-only inputs ("YYYY-MM-DD"), anchors at 12:00:00Z so America/Mexico_City (UTC-6)
+ * renders the exact intended calendar date without shifting to the previous day.
+ */
+function parsePublishedAtIso(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw !== "string") {
+    throw new Error("publishedAt debe ser una cadena ISO 8601 válida (ej. '2025-03-24' o '2025-03-24T18:00:00Z').");
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const candidate = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T12:00:00.000Z` : trimmed;
+  const parsedMs = Date.parse(candidate);
+  if (isNaN(parsedMs)) {
+    throw new Error(`publishedAt inválido: "${trimmed}". Usa formato ISO 8601 (ej. '2025-03-24' o '2025-03-24T18:00:00Z').`);
+  }
+  return new Date(parsedMs).toISOString();
+}
+
+function normalizeVideoAspectRatio(raw: unknown): "horizontal" | "vertical" | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const val = String(raw).trim().toLowerCase();
+  if (val === "horizontal" || val === "16:9") return "horizontal";
+  if (val === "vertical" || val === "9:16") return "vertical";
+  throw new Error(`videoAspectRatio inválido: "${String(raw)}". Usa "horizontal" o "vertical".`);
+}
+
 // ============================================================
 // Firestore, ImgBB & Gemini helpers
 // ============================================================
@@ -283,9 +311,11 @@ function serializeArticleDoc(doc: any) {
     author: f.author?.stringValue || "",
     imageUrl: f.imageUrl?.stringValue || "",
     videoUrl: f.videoUrl?.stringValue || "",
+    videoAspectRatio: f.videoAspectRatio?.stringValue || "",
     youtubeVideoId: f.youtubeVideoId?.stringValue || "",
     facebookPostId: f.facebookPostId?.stringValue || "",
     createdAt: f.createdAt?.timestampValue || "",
+    publishedAt: f.createdAt?.timestampValue || "",
     views: Number(f.views?.integerValue || 0),
     interactions: Number(f.interactions?.integerValue || 0),
     source: f.source?.stringValue || (f.whatsappMessageId ? "whatsapp" : f.youtubeVideoId ? "youtube" : f.facebookPostId ? "facebook" : "web"),
@@ -465,7 +495,7 @@ function isFacebookVideoUrl(urlStr: string): boolean {
   const lower = (urlStr || "").toLowerCase();
   return (
     lower.includes("facebook.com/watch") ||
-    lower.includes("facebook.com/videos") ||
+    lower.includes("/videos/") ||
     lower.includes("/reel/") ||
     lower.includes("/reels/") ||
     lower.includes("fb.watch") ||
@@ -547,19 +577,30 @@ function resolveAspectRatio(params: {
   imageDims?: { width: number; height: number } | null;
   url: string;
 }): "horizontal" | "vertical" {
-  if (params.explicit === "horizontal" || params.explicit === "vertical") {
-    return params.explicit;
+  const explicitNormalized = normalizeVideoAspectRatio(params.explicit);
+  if (explicitNormalized) {
+    return explicitNormalized;
   }
+  // Real video stream metadata dimensions take priority when available
   if (params.videoDims && params.videoDims.width > 0 && params.videoDims.height > 0) {
     return params.videoDims.height > params.videoDims.width ? "vertical" : "horizontal";
+  }
+  const lower = (params.url || "").toLowerCase();
+  // Facebook /videos/ and /watch are horizontal; never let a cropped portrait thumbnail flip them vertical
+  if (lower.includes("/videos/") || lower.includes("/watch")) {
+    return "horizontal";
+  }
+  // Facebook /reel/ and YouTube /shorts/ default to vertical, unless the cover image is strictly landscape
+  if (lower.includes("/reel/") || lower.includes("/reels/") || lower.includes("/shorts/")) {
+    if (params.imageDims && params.imageDims.width > params.imageDims.height && params.imageDims.height > 0) {
+      return "horizontal";
+    }
+    return "vertical";
   }
   if (params.imageDims && params.imageDims.width > 0 && params.imageDims.height > 0) {
     return params.imageDims.height > params.imageDims.width ? "vertical" : "horizontal";
   }
-  const lower = (params.url || "").toLowerCase();
-  return lower.includes("/reel/") || lower.includes("/reels/") || lower.includes("/shorts/")
-    ? "vertical"
-    : "horizontal";
+  return "horizontal";
 }
 
 async function scrapeFacebookPost(url: string) {
@@ -868,6 +909,10 @@ const MCP_TOOLS = [
           enum: ["horizontal", "vertical"],
           description: "Orientación del video. Se autodetecta para Reels/Shorts.",
         },
+        publishedAt: {
+          type: "string",
+          description: "Fecha original de publicación opcional en ISO 8601 (ej. '2025-03-24' o '2025-03-24T18:00:00Z'). Se guarda en createdAt.",
+        },
         metaDescription: { type: "string", description: "Descripción SEO opcional (máx 155 caracteres)." },
         slug: { type: "string", description: "Slug personalizado opcional." },
       },
@@ -897,7 +942,11 @@ const MCP_TOOLS = [
         videoAspectRatio: {
           type: "string",
           enum: ["horizontal", "vertical"],
-          description: "Orientación opcional del video. Si se omite, se detecta automáticamente por las dimensiones reales del video/portada.",
+          description: "Orientación opcional del video. Si se omite, se detecta automáticamente (/videos/ = horizontal, /reel/ = vertical, respetando dimensiones reales del video/portada).",
+        },
+        publishedAt: {
+          type: "string",
+          description: "Fecha original de publicación opcional en ISO 8601 (ej. '2025-03-24' o '2025-03-24T18:00:00Z'). Se guarda en createdAt.",
         },
         allowDuplicate: { type: "boolean", description: "Permitir republicar si ya existe una nota con ese enlace. Default false." },
       },
@@ -975,6 +1024,15 @@ const MCP_TOOLS = [
         tags: { type: "array", items: { type: "string" } },
         imageUrl: { type: "string" },
         videoUrl: { type: "string" },
+        videoAspectRatio: {
+          type: "string",
+          enum: ["horizontal", "vertical"],
+          description: "Orientación del video ('horizontal' o 'vertical').",
+        },
+        publishedAt: {
+          type: "string",
+          description: "Fecha original de publicación en ISO 8601 (ej. '2025-03-24' o '2025-03-24T18:00:00Z'). Actualiza createdAt.",
+        },
         author: { type: "string" },
         metaDescription: { type: "string" },
       },
@@ -1094,13 +1152,11 @@ async function executeTool(name: string, args: any) {
       }
 
       const videoUrl = typeof args?.videoUrl === "string" ? args.videoUrl.trim() : "";
-      const detectedAspect: "horizontal" | "vertical" =
-        args?.videoAspectRatio === "vertical" ||
-        videoUrl.toLowerCase().includes("/reel/") ||
-        videoUrl.toLowerCase().includes("/reels/") ||
-        videoUrl.toLowerCase().includes("/shorts/")
-          ? "vertical"
-          : "horizontal";
+      const explicitAspect = normalizeVideoAspectRatio(args?.videoAspectRatio);
+      const detectedAspect: "horizontal" | "vertical" = videoUrl
+        ? resolveAspectRatio({ explicit: explicitAspect, url: videoUrl })
+        : "horizontal";
+      const createdAtIso = parsePublishedAtIso(args?.publishedAt);
 
       const slug = args?.slug
         ? cleanSlugBase(String(args.slug), "articulo")
@@ -1120,6 +1176,7 @@ async function executeTool(name: string, args: any) {
         videoAspectRatio: videoUrl ? detectedAspect : undefined,
         slug,
         metaDescription: args?.metaDescription ? String(args.metaDescription).trim() : summary,
+        createdAtIso,
         source: "mcp",
       });
 
@@ -1219,6 +1276,7 @@ async function executeTool(name: string, args: any) {
           })
         : undefined;
 
+      const createdAtIso = parsePublishedAtIso(args?.publishedAt);
       const slug = `${cleanSlugBase(title, "publicacion-facebook")}-fb-${fbHash.slice(0, 6)}`;
       const created = await createArticleDoc({
         title,
@@ -1234,6 +1292,7 @@ async function executeTool(name: string, args: any) {
         videoAspectRatio: resolvedVideoAspectRatio,
         slug,
         metaDescription: aiData.metaDescription || summary,
+        createdAtIso,
         facebookPostId: `mcp-fb-${fbHash}`,
         source: "mcp-facebook",
       });
@@ -1433,6 +1492,18 @@ async function executeTool(name: string, args: any) {
       setString("metaDescription", args?.metaDescription);
       setArray("categories", args?.categories);
       setArray("tags", args?.tags);
+
+      const normalizedAspect = normalizeVideoAspectRatio(args?.videoAspectRatio);
+      if (normalizedAspect) {
+        fields.videoAspectRatio = { stringValue: normalizedAspect };
+        maskPaths.push("videoAspectRatio");
+      }
+
+      const parsedPublishedAt = parsePublishedAtIso(args?.publishedAt);
+      if (parsedPublishedAt) {
+        fields.createdAt = { timestampValue: parsedPublishedAt };
+        maskPaths.push("createdAt");
+      }
 
       if (maskPaths.length === 0) {
         throw new Error("No se proporcionaron campos para actualizar.");
