@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { Save, Image as ImageIcon, Globe, Palette, ShieldCheck, User, Key, Bell, Clock, Facebook, Instagram, Twitter, Youtube, Video, Newspaper, X, Check, RefreshCw, Copy, MessageCircle, AlertTriangle, Cpu, Eye, EyeOff, Sparkles } from 'lucide-react';
-import { DEFAULT_CATEGORIES } from '@/lib/constants';
+import { DEFAULT_CATEGORIES, DEFAULT_VITALFIT_LOGO_URL } from '@/lib/constants';
 import { Badge } from '@/components/ui/badge';
 import { motion } from 'motion/react';
 import { cn } from '@/lib/utils';
@@ -52,8 +52,12 @@ export default function Settings() {
   };
   const [settings, setSettings] = useState<SiteSettings>({
     logoUrl: '',
+    vitalfitLogoUrl: DEFAULT_VITALFIT_LOGO_URL,
     siteName: 'Zapotlán Gráfico',
     showAuthor: true,
+    splashEnabled: true,
+    splashMode: 'interval',
+    splashIntervalMinutes: 60,
     imgbbApiKey: '',
     subscriptionModalEnabled: false,
     subscriptionModalDelaySeconds: 5,
@@ -78,6 +82,13 @@ export default function Settings() {
           const data = docSnap.data() as SiteSettings;
           setSettings({
             ...data,
+            vitalfitLogoUrl: data.vitalfitLogoUrl || DEFAULT_VITALFIT_LOGO_URL,
+            splashEnabled: data.splashEnabled !== false,
+            splashMode: data.splashMode === 'always' ? 'always' : 'interval',
+            splashIntervalMinutes:
+              typeof data.splashIntervalMinutes === 'number' && data.splashIntervalMinutes >= 1
+                ? data.splashIntervalMinutes
+                : 60,
             imgbbApiKey: data.imgbbApiKey || '',
             subscriptionModalEnabled: data.subscriptionModalEnabled ?? false,
             subscriptionModalDelaySeconds: data.subscriptionModalDelaySeconds ?? 5,
@@ -307,6 +318,195 @@ export default function Settings() {
                       </div>
                     </div>
                   )}
+
+                  {/* Logotipo de la sección VitalFIT */}
+                  <div className="p-5 rounded-2xl bg-slate-50 border border-slate-100 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-black uppercase tracking-widest text-slate-900">
+                          Logotipo de VitalFIT
+                        </p>
+                        <p className="text-[10px] font-medium text-slate-400">
+                          Se muestra siempre en la parte superior de la sección /categoria/VITALfit.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            vitalfitLogoUrl: DEFAULT_VITALFIT_LOGO_URL,
+                          }))
+                        }
+                        className="h-8 rounded-lg border-slate-200 bg-white text-[10px] font-bold uppercase tracking-wider text-slate-600 hover:text-slate-900 shrink-0"
+                      >
+                        Restaurar oficial
+                      </Button>
+                    </div>
+
+                    <div className="relative">
+                      <ImageIcon className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-300" />
+                      <Input
+                        value={settings.vitalfitLogoUrl || ''}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            vitalfitLogoUrl: e.target.value,
+                          }))
+                        }
+                        placeholder={DEFAULT_VITALFIT_LOGO_URL}
+                        className="h-12 pl-12 rounded-xl border-slate-200 bg-white text-xs"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white p-5">
+                      <img
+                        src={settings.vitalfitLogoUrl || DEFAULT_VITALFIT_LOGO_URL}
+                        alt="Vista previa VitalFIT"
+                        className="max-h-24 w-auto object-contain"
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Animación de inicio con logotipo */}
+                  <div className="p-5 rounded-2xl bg-slate-50 border border-slate-100 space-y-4">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="h-10 w-10 rounded-xl bg-white flex items-center justify-center text-[#00AEEF] shadow-sm shrink-0">
+                          <Sparkles className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-black uppercase tracking-widest text-slate-900">Animación de Inicio (Logo)</p>
+                          <p className="text-[10px] font-medium text-slate-400">
+                            Pantalla blanca con el logo al centro que vuela a su lugar tras 1.5 s.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            splashEnabled: prev.splashEnabled === false ? true : false,
+                          }))
+                        }
+                        className={cn(
+                          "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none",
+                          settings.splashEnabled !== false ? "bg-[#00AEEF]" : "bg-slate-200"
+                        )}
+                        aria-label="Activar o desactivar animación de inicio"
+                      >
+                        <span
+                          className={cn(
+                            "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out",
+                            settings.splashEnabled !== false ? "translate-x-5" : "translate-x-0"
+                          )}
+                        />
+                      </button>
+                    </div>
+
+                    <div
+                      className={cn(
+                        "space-y-4 pt-3 border-t border-slate-200/70 transition-opacity",
+                        settings.splashEnabled === false && "opacity-40 pointer-events-none select-none"
+                      )}
+                    >
+                      <div className="space-y-2">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">
+                          Frecuencia de Aparición
+                        </label>
+                        <div className="flex gap-2 bg-white p-1 rounded-2xl border border-slate-200/80 h-12 items-center">
+                          {[
+                            { id: 'interval', label: 'Cada cierto tiempo' },
+                            { id: 'always', label: 'Siempre' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  splashMode: opt.id as 'interval' | 'always',
+                                }))
+                              }
+                              className={cn(
+                                "flex-1 text-[10px] font-black uppercase tracking-wider h-9 rounded-xl transition-all cursor-pointer",
+                                (settings.splashMode || 'interval') === opt.id
+                                  ? "bg-slate-900 text-white shadow-sm"
+                                  : "text-slate-400 hover:text-slate-700"
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {(settings.splashMode || 'interval') === 'interval' && (
+                        <div className="space-y-2.5">
+                          <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">
+                            Intervalo mínimo entre visitas (minutos)
+                          </label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              { label: '15 min', value: 15 },
+                              { label: '30 min', value: 30 },
+                              { label: '1 hora', value: 60 },
+                              { label: '6 horas', value: 360 },
+                              { label: '24 horas', value: 1440 },
+                            ].map((preset) => (
+                              <button
+                                key={preset.value}
+                                type="button"
+                                onClick={() =>
+                                  setSettings((prev) => ({
+                                    ...prev,
+                                    splashIntervalMinutes: preset.value,
+                                  }))
+                                }
+                                className={cn(
+                                  "px-3 py-1.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer",
+                                  (settings.splashIntervalMinutes ?? 60) === preset.value
+                                    ? "bg-[#00AEEF] border-[#00AEEF] text-white"
+                                    : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
+                                )}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="relative max-w-[220px]">
+                            <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-300" />
+                            <Input
+                              type="number"
+                              min={1}
+                              max={10080}
+                              value={settings.splashIntervalMinutes ?? 60}
+                              onChange={(e) => {
+                                const parsed = parseInt(e.target.value, 10);
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  splashIntervalMinutes: Number.isFinite(parsed)
+                                    ? Math.max(1, Math.min(10080, parsed))
+                                    : 60,
+                                }));
+                              }}
+                              className="h-11 pl-10 rounded-xl border-slate-200 bg-white text-xs font-black"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <p className="text-[10px] text-slate-400 font-medium leading-relaxed">
+                        {(settings.splashMode || 'interval') === 'always'
+                          ? 'La animación se mostrará cada vez que un visitante abra o recargue la página pública.'
+                          : `Cada usuario volverá a ver la animación solo después de ${settings.splashIntervalMinutes ?? 60} minuto(s) desde su última visita.`}
+                      </p>
+                    </div>
+                  </div>
                 </div>
               </CardContent>
             </Card>

@@ -4,6 +4,7 @@ import { SettingsProvider } from '@/lib/SettingsContext';
 import { Toaster } from '@/components/AppToaster';
 import SubscriptionModal from '@/components/SubscriptionModal';
 import ScrollToTop from '@/components/ScrollToTop';
+import LogoSplash from '@/components/LogoSplash';
 import YouTubeAutoSync from '@/components/YouTubeAutoSync';
 import FacebookAutoSync from '@/components/FacebookAutoSync';
 
@@ -90,6 +91,7 @@ export default function App() {
           </Routes>
           <Toaster />
           <SubscriptionModal />
+          <LogoSplash />
         </BrowserRouter>
       </SettingsProvider>
     </AuthProvider>

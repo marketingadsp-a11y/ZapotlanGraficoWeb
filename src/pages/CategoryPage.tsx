@@ -15,6 +15,7 @@ import { useSettings } from '@/lib/SettingsContext';
 import { dataCache } from '@/lib/dataCache';
 import Secciones from '@/components/Secciones';
 import PromoAd from '@/components/PromoAd';
+import VitalFitView from '@/components/VitalFitView';
 
 export default function CategoryPage() {
   const { settings } = useSettings();
@@ -35,12 +36,18 @@ export default function CategoryPage() {
 
   const isArticleInCategory = (art: Article, targetCat: string) => {
     if (!targetCat) return false;
-    const target = targetCat.trim().toLowerCase();
+    const strip = (s: string) =>
+      s
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    const target = strip(targetCat);
     const cleanTarget = target.replace(/[\s\-_]/g, '');
     
     const matches = (c: any) => {
       if (!c || typeof c !== 'string') return false;
-      const lower = c.trim().toLowerCase();
+      const lower = strip(c);
       if (lower === target) return true;
       if (lower.replace(/[\s\-_]/g, '') === cleanTarget) return true;
       return false;
@@ -87,6 +94,7 @@ export default function CategoryPage() {
 
   const isVideosCategory = category.trim().toLowerCase() === 'videos';
   const isFacebookCategory = category.trim().toLowerCase() === 'facebook';
+  const isVitalFitCategory = normalizedCategory === 'vitalfit';
   const [activeFacebookSource, setActiveFacebookSource] = useState<'live' | 'portal'>('live');
 
   const streamsCount = ytVideos.filter(v => v.isLiveStream).length;
@@ -322,8 +330,8 @@ export default function CategoryPage() {
           </div>
         )}
 
-        {/* Dynamic Subcategories Filtering Tabs (Only for standard portal source) */}
-        {(!isVideosCategory || activeVideoSource === 'portal') && (!isFacebookCategory || activeFacebookSource === 'portal') && categoryMeta && categoryMeta.subcategories && categoryMeta.subcategories.length > 0 && (
+        {/* Dynamic Subcategories Filtering Tabs (Only for standard portal source, VitalFit renders its own athletic hub tabs) */}
+        {!isVitalFitCategory && (!isVideosCategory || activeVideoSource === 'portal') && (!isFacebookCategory || activeFacebookSource === 'portal') && categoryMeta && categoryMeta.subcategories && categoryMeta.subcategories.length > 0 && (
           <div className="bg-slate-50 border border-slate-100/80 p-3 rounded-[2rem] flex flex-wrap gap-2 items-center">
             <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 px-4">Subsecciones:</span>
             {['Todas', ...categoryMeta.subcategories].map((sub) => {
@@ -349,11 +357,21 @@ export default function CategoryPage() {
           </div>
         )}
 
-        {/* Banner de Publicidad Interna */}
-        <PromoAd type="horizontal" className="my-2" />
+        {/* Banner de Publicidad Interna (en VitalFIT va debajo del logo y hub) */}
+        {!isVitalFitCategory && <PromoAd type="horizontal" className="my-2" />}
 
-        {/* PRIMARY DISPLAY VIEWPORT (YouTube channel vs Facebook Live Feed vs Portal dynamic layout routing) */}
-        {isVideosCategory && activeVideoSource === 'youtube' ? (
+        {/* PRIMARY DISPLAY VIEWPORT (VitalFit Gym Hub vs YouTube channel vs Facebook Live Feed vs Portal) */}
+        {isVitalFitCategory ? (
+          <>
+            <VitalFitView
+              articles={rawArticles}
+              categoryMeta={categoryMeta}
+              loading={loading}
+              logoUrl={settings.vitalfitLogoUrl}
+            />
+            <PromoAd type="horizontal" className="my-2" />
+          </>
+        ) : isVideosCategory && activeVideoSource === 'youtube' ? (
           // YouTube Channel Videos section rendering
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

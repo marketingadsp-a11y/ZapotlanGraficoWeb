@@ -160,6 +160,15 @@
   @apply bg-slate-900/70 backdrop-blur-xl border border-white/10;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* ==========================================================================
    Interactive 3D Magazine / Flipbook (Heyzine-like Experience)
    ========================================================================== */

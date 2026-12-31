@@ -123,7 +123,7 @@ export default function Noticias() {
     <PublicLayout>
       <div className="container mx-auto px-4 py-6 space-y-8">
         {/* Secciones Grid */}
-        <Secciones />
+        <Secciones articles={articles} />
         
         {/* Buscador de Noticias */}
         <div className="relative max-w-2xl mx-auto w-full">

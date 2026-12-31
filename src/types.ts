@@ -58,9 +58,13 @@ export interface NavMenuItem {
 
 export interface SiteSettings {
   logoUrl: string;
+  vitalfitLogoUrl?: string;
   siteName: string;
   contactEmail?: string;
   showAuthor?: boolean;
+  splashEnabled?: boolean;
+  splashMode?: 'interval' | 'always';
+  splashIntervalMinutes?: number;
   imgbbApiKey?: string;
   subscriptionModalEnabled?: boolean;
   subscriptionModalDelaySeconds?: number;

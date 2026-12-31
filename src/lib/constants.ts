@@ -245,6 +245,8 @@ export function resolveCategoryIcon(categoryName: string, customIconName?: strin
   return Newspaper;
 }
 
+export const DEFAULT_VITALFIT_LOGO_URL = 'https://i.ibb.co/HLNKnMDG/Gemini-Generated-Image-472ed337c761b80f.png';
+
 export const DEFAULT_CATEGORIES = [
   'General',
   'Noticias',
