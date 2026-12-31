@@ -235,11 +235,11 @@ export default function ArticleDetail() {
                   src={(() => {
                     const raw = article.videoUrl || '';
                     if (raw.includes('facebook.com') || raw.includes('fb.watch') || raw.includes('fb.me')) {
-                      return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(raw)}&show_text=0`;
+                      return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(raw)}&show_text=0&autoplay=true&muted=true`;
                     }
                     const ytMatch = raw.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|live\/|shorts\/))([\w-]{11})/);
                     if (ytMatch) {
-                      return `https://www.youtube.com/embed/${ytMatch[1]}`;
+                      return `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&mute=1&playsinline=1&rel=0`;
                     }
                     try {
                       const parsed = new URL(raw);
@@ -249,7 +249,7 @@ export default function ArticleDetail() {
                     }
                   })()}
                   className="h-full w-full border-0 animate-fade-in"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                   allowFullScreen
                 ></iframe>
               </div>
