@@ -1,44 +1,59 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, query, orderBy, onSnapshot, deleteDoc, doc, addDoc, Timestamp } from 'firebase/firestore';
+import {
+  collection,
+  query,
+  orderBy,
+  onSnapshot,
+  deleteDoc,
+  doc,
+  addDoc,
+  updateDoc,
+  Timestamp,
+  writeBatch,
+} from 'firebase/firestore';
 import { db } from '@/firebase';
 import { Article } from '@/types';
 import AdminLayout from '@/components/AdminLayout';
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
 } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { 
-  Edit, 
-  Trash2, 
-  Eye, 
-  ExternalLink, 
-  Plus, 
-  Search, 
-  Filter, 
-  MessageCircle, 
-  Youtube, 
-  RefreshCw, 
-  Facebook, 
-  X, 
+import { Input } from '@/components/ui/input';
+import {
+  Edit,
+  Trash2,
+  Eye,
+  ExternalLink,
+  Plus,
+  Search,
+  MessageCircle,
+  RefreshCw,
+  Facebook,
+  Youtube,
+  X,
   Loader2,
-  Calendar,
-  ArrowUpDown,
-  Tag,
   RotateCcw,
-  FolderOpen,
-  ScanSearch
+  ScanSearch,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  LayoutList,
+  LayoutGrid,
+  Copy,
+  Play,
+  RectangleHorizontal,
+  RectangleVertical,
+  AlertTriangle,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { toast } from 'sonner';
-import { Input } from '@/components/ui/input';
 import { getSafeImageUrl, cn } from '@/lib/utils';
 import { useSettings } from '@/lib/SettingsContext';
 import { syncYouTubeVideosToArticles } from '@/lib/youtubeSync';
@@ -46,12 +61,70 @@ import { syncFacebookPostsToArticles, generateFacebookArticleSlug } from '@/lib/
 import BlackCoverAnalyzer from '@/components/admin/BlackCoverAnalyzer';
 import { AnimatePresence, motion } from 'motion/react';
 
+const PAGE_SIZE = 25;
+
+function getArticleDate(art: Article): Date {
+  if (!art.createdAt) return new Date(0);
+  if (typeof (art.createdAt as any).toDate === 'function') {
+    const d = (art.createdAt as any).toDate();
+    return isNaN(d.getTime()) ? new Date(0) : d;
+  }
+  if (typeof (art.createdAt as any).seconds === 'number') {
+    return new Date((art.createdAt as any).seconds * 1000);
+  }
+  const d = new Date(art.createdAt as any);
+  return isNaN(d.getTime()) ? new Date(0) : d;
+}
+
+function formatDateSafe(art: Article): string {
+  const d = getArticleDate(art);
+  if (d.getTime() <= 0) return '—';
+  return format(d, 'd MMM yyyy', { locale: es });
+}
+
+function getArticleCategories(art: Article): string[] {
+  if (Array.isArray(art.categories)) {
+    return art.categories.filter((c) => typeof c === 'string' && c.trim());
+  }
+  if (typeof art.categories === 'string' && art.categories) {
+    return (art.categories as string)
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function getArticleSource(art: Article): {
+  id: 'facebook' | 'whatsapp' | 'youtube' | 'standard';
+  label: string;
+  dot: string;
+  text: string;
+} {
+  const cats = getArticleCategories(art).map((c) => c.toLowerCase());
+  if (art.facebookPostId || cats.includes('facebook') || (art.videoUrl && art.videoUrl.includes('facebook.com'))) {
+    return { id: 'facebook', label: 'Facebook', dot: 'bg-[#1877F2]', text: 'text-[#1877F2]' };
+  }
+  if (art.whatsappMessageId) {
+    return { id: 'whatsapp', label: 'WhatsApp', dot: 'bg-emerald-500', text: 'text-emerald-700' };
+  }
+  if (art.youtubeVideoId || (art.videoUrl && /youtu/.test(art.videoUrl))) {
+    return {
+      id: 'youtube',
+      label: art.isLiveStream ? 'En vivo YT' : 'YouTube',
+      dot: 'bg-red-600',
+      text: 'text-red-600',
+    };
+  }
+  return { id: 'standard', label: 'Redacción', dot: 'bg-slate-400', text: 'text-slate-600' };
+}
+
 export default function ArticleList() {
   const { settings, categories } = useSettings();
   const [articles, setArticles] = useState<Article[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Filter & Search states
+  // Filter & view state
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'last7days' | 'thisMonth' | 'lastMonth' | 'custom'>('all');
@@ -59,7 +132,18 @@ export default function ArticleList() {
   const [customEndDate, setCustomEndDate] = useState('');
   const [sortOrder, setSortOrder] = useState<'date_desc' | 'date_asc' | 'views_desc' | 'interactions_desc' | 'title_asc'>('date_desc');
   const [formatFilter, setFormatFilter] = useState<'all' | 'youtube' | 'facebook' | 'whatsapp' | 'standard'>('all');
+  const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
+  const [currentPage, setCurrentPage] = useState(1);
 
+  // Selection & modals
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ mode: 'single'; article: Article } | { mode: 'bulk'; ids: string[] } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Import / Sync menu
+  const [syncMenuOpen, setSyncMenuOpen] = useState(false);
+  const syncMenuRef = useRef<HTMLDivElement | null>(null);
   const [syncingYt, setSyncingYt] = useState(false);
   const [syncingFb, setSyncingFb] = useState(false);
   const [showFbImportModal, setShowFbImportModal] = useState(false);
@@ -69,14 +153,39 @@ export default function ArticleList() {
 
   useEffect(() => {
     const q = query(collection(db, 'articles'), orderBy('createdAt', 'desc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setArticles(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Article)));
-      setLoading(false);
-    });
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        setArticles(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Article)));
+        setLoading(false);
+      },
+      (err) => {
+        console.warn('Articles snapshot error:', err.message);
+        setLoading(false);
+      }
+    );
     return () => unsubscribe();
   }, []);
 
+  // Close sync dropdown when clicking outside
+  useEffect(() => {
+    if (!syncMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (syncMenuRef.current && !syncMenuRef.current.contains(e.target as Node)) {
+        setSyncMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [syncMenuOpen]);
+
+  // Reset pagination whenever filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedCategory, dateFilter, customStartDate, customEndDate, formatFilter, sortOrder]);
+
   const handleSyncYouTube = async () => {
+    setSyncMenuOpen(false);
     const ytUrl = settings.youtubeUrl || 'https://www.youtube.com/@ZapotlánGraficoMX';
     setSyncingYt(true);
     const toastId = toast.loading('Sincronizando videos y transmisiones de YouTube...');
@@ -84,9 +193,12 @@ export default function ArticleList() {
       const result = await syncYouTubeVideosToArticles(ytUrl, true);
       if (result.success) {
         if (result.addedCount > 0) {
-          toast.success(`¡Sincronización exitosa! Se ${result.addedCount === 1 ? 'agregó 1 nuevo artículo' : `agregaron ${result.addedCount} nuevos artículos`}.`, { id: toastId });
+          toast.success(
+            `Sincronización completa: ${result.addedCount === 1 ? '1 nuevo artículo' : `${result.addedCount} nuevos artículos`}.`,
+            { id: toastId }
+          );
         } else {
-          toast.info(`Canal al día (${result.totalProcessed} videos verificados, 0 nuevos).`, { id: toastId });
+          toast.info(`Canal al día (${result.totalProcessed} verificados, 0 nuevos).`, { id: toastId });
         }
       } else {
         toast.error(result.error || 'Error al sincronizar con YouTube', { id: toastId });
@@ -99,6 +211,7 @@ export default function ArticleList() {
   };
 
   const handleSyncFacebook = async () => {
+    setSyncMenuOpen(false);
     const fbUrl = settings.facebookUrl || 'https://www.facebook.com/zapotlan.grafico';
     setSyncingFb(true);
     const toastId = toast.loading('Sincronizando publicaciones de Facebook...');
@@ -106,9 +219,12 @@ export default function ArticleList() {
       const result = await syncFacebookPostsToArticles(fbUrl, true, settings.facebookPageAccessToken);
       if (result.success) {
         if (result.addedCount > 0) {
-          toast.success(`¡Sincronización exitosa! Se ${result.addedCount === 1 ? 'creó 1 nuevo artículo en Facebook' : `crearon ${result.addedCount} nuevos artículos en Facebook`}.`, { id: toastId });
+          toast.success(
+            `Sincronización completa: ${result.addedCount === 1 ? '1 nueva nota en Facebook' : `${result.addedCount} nuevas notas en Facebook`}.`,
+            { id: toastId }
+          );
         } else {
-          toast.info(`Sección Facebook al día (sin nuevas publicaciones).`, { id: toastId });
+          toast.info('Sección Facebook al día (sin nuevas publicaciones).', { id: toastId });
         }
       } else {
         toast.error(result.error || 'Error al sincronizar con Facebook', { id: toastId });
@@ -123,16 +239,16 @@ export default function ArticleList() {
   const handleImportSingleFacebookPost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fbPostUrl.trim()) {
-      toast.error('Por favor ingresa el enlace de la publicación de Facebook');
+      toast.error('Ingresa el enlace de la publicación de Facebook');
       return;
     }
     setImportingFbPost(true);
-    const toastId = toast.loading('Extrayendo publicación de Facebook con IA...');
+    const toastId = toast.loading('Extrayendo publicación de Facebook...');
     try {
       const res = await fetch('/api/import-fb', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: fbPostUrl.trim() })
+        body: JSON.stringify({ url: fbPostUrl.trim() }),
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
@@ -143,6 +259,9 @@ export default function ArticleList() {
       const title = (data.title || 'Publicación de Facebook').trim();
       const slug = generateFacebookArticleSlug(title, hashId);
       const permalink = fbPostUrl.trim();
+      const lowerUrl = String(data.videoUrl || permalink).toLowerCase();
+      const defaultAspect: 'horizontal' | 'vertical' =
+        lowerUrl.includes('/reel/') || lowerUrl.includes('/reels/') ? 'vertical' : 'horizontal';
 
       const newArticleData: Omit<Article, 'id'> = {
         title,
@@ -150,8 +269,8 @@ export default function ArticleList() {
         content: `${data.content || ''}\n\n---\n[Ver publicación original en Facebook](${permalink})`,
         imageUrl: data.imageUrl || '',
         videoUrl: data.videoUrl || '',
-        videoAspectRatio: 'horizontal',
-        categories: ['Facebook'], // EXCLUSIVELY Facebook
+        videoAspectRatio: data.videoAspectRatio || defaultAspect,
+        categories: ['Facebook'],
         subcategories: ['Publicaciones'],
         tags: Array.isArray(data.tags) && data.tags.length > 0 ? data.tags : ['Facebook', 'Zapotlán Gráfico'],
         author: 'Facebook - Zapotlán Gráfico',
@@ -163,89 +282,113 @@ export default function ArticleList() {
         metaDescription: data.summary ? data.summary.slice(0, 160) : title,
         ogTitle: title,
         ogDescription: data.summary ? data.summary.slice(0, 160) : title,
-        ogImage: data.imageUrl || ''
+        ogImage: data.imageUrl || '',
       };
 
       await addDoc(collection(db, 'articles'), newArticleData);
-      toast.success('¡Publicación de Facebook agregada exitosamente a la sección Facebook!', { id: toastId });
+      toast.success('Publicación agregada a la sección Facebook.', { id: toastId });
       setShowFbImportModal(false);
       setFbPostUrl('');
     } catch (err: any) {
-      console.error("Error importing FB post:", err);
       toast.error(`Error: ${err.message || 'No se pudo importar la publicación'}`, { id: toastId });
     } finally {
       setImportingFbPost(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    // Using a simple confirm for now, but styled better in the future
-    if (window.confirm('¿Estás seguro de eliminar esta nota?')) {
-      try {
-        await deleteDoc(doc(db, 'articles', id));
-        toast.success('Nota eliminada correctamente');
-      } catch (error) {
-        toast.error('Error al eliminar la nota');
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.mode === 'single') {
+        await deleteDoc(doc(db, 'articles', deleteTarget.article.id));
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(deleteTarget.article.id);
+          return next;
+        });
+        toast.success('Artículo eliminado.');
+      } else {
+        const batch = writeBatch(db);
+        deleteTarget.ids.forEach((id) => batch.delete(doc(db, 'articles', id)));
+        await batch.commit();
+        setSelectedIds(new Set());
+        toast.success(`${deleteTarget.ids.length} artículos eliminados.`);
       }
+      setDeleteTarget(null);
+    } catch (err: any) {
+      toast.error(err.message || 'Error al eliminar.');
+    } finally {
+      setDeleting(false);
     }
   };
 
-  // Helper for safe dates
-  const getArticleDate = (art: Article): Date => {
-    if (!art.createdAt) return new Date(0);
-    if (typeof (art.createdAt as any).toDate === 'function') {
-      return (art.createdAt as any).toDate();
+  const handleBulkVideoAspect = async (ratio: 'horizontal' | 'vertical') => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      await Promise.all(
+        ids.map((id) => updateDoc(doc(db, 'articles', id), { videoAspectRatio: ratio }))
+      );
+      toast.success(`${ids.length} notas actualizadas a video ${ratio}.`);
+      setSelectedIds(new Set());
+    } catch (err: any) {
+      toast.error(err.message || 'No se pudo actualizar la orientación.');
+    } finally {
+      setBulkBusy(false);
     }
-    if ((art.createdAt as any).seconds) {
-      return new Date((art.createdAt as any).seconds * 1000);
-    }
-    const d = new Date(art.createdAt as any);
-    return isNaN(d.getTime()) ? new Date(0) : d;
   };
 
-  // Collect all unique categories from settings and articles
+  const handleCopyLink = (slug: string) => {
+    const url = `${window.location.origin}/nota/${slug}`;
+    navigator.clipboard.writeText(url);
+    toast.success('Enlace copiado al portapapeles.');
+  };
+
+  // Summary metrics
+  const kpis = useMemo(() => {
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    let totalViews = 0;
+    let videoCount = 0;
+    let recentWeek = 0;
+    let maxViews = 1;
+
+    articles.forEach((art) => {
+      const v = Number(art.views) || 0;
+      totalViews += v;
+      if (v > maxViews) maxViews = v;
+      if (art.videoUrl || art.youtubeVideoId) videoCount += 1;
+      if (getArticleDate(art).getTime() >= weekAgo) recentWeek += 1;
+    });
+
+    return { totalViews, videoCount, recentWeek, maxViews };
+  }, [articles]);
+
   const availableCategories = useMemo(() => {
     const set = new Set<string>();
-    categories.forEach(c => c.name && set.add(c.name.trim()));
-    articles.forEach(art => {
-      if (Array.isArray(art.categories)) {
-        art.categories.forEach(c => c && set.add(c.trim()));
-      } else if (typeof art.categories === 'string' && art.categories) {
-        (art.categories as string).split(',').forEach(c => c && set.add(c.trim()));
-      }
-    });
+    categories.forEach((c) => c.name && set.add(c.name.trim()));
+    articles.forEach((art) => getArticleCategories(art).forEach((c) => set.add(c)));
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
   }, [categories, articles]);
 
-  // Compute category counts
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     let uncat = 0;
-    articles.forEach(art => {
-      let hasCat = false;
-      if (Array.isArray(art.categories) && art.categories.length > 0) {
-        art.categories.forEach(c => {
-          if (c) {
-            const k = c.trim().toLowerCase();
-            counts[k] = (counts[k] || 0) + 1;
-            hasCat = true;
-          }
-        });
-      } else if (typeof art.categories === 'string' && art.categories) {
-        (art.categories as string).split(',').forEach(c => {
-          if (c) {
-            const k = c.trim().toLowerCase();
-            counts[k] = (counts[k] || 0) + 1;
-            hasCat = true;
-          }
+    articles.forEach((art) => {
+      const cats = getArticleCategories(art);
+      if (cats.length === 0) {
+        uncat += 1;
+      } else {
+        cats.forEach((c) => {
+          const k = c.toLowerCase();
+          counts[k] = (counts[k] || 0) + 1;
         });
       }
-      if (!hasCat) uncat++;
     });
     return { counts, uncat };
   }, [articles]);
 
-  // Comprehensive filtered and sorted articles
   const filteredArticles = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -254,94 +397,90 @@ export default function ArticleList() {
     const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59);
 
-    return articles.filter(article => {
-      // 1. Text search (title, author, tags)
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const matchTitle = (article.title || '').toLowerCase().includes(q);
-        const matchAuthor = (article.author || '').toLowerCase().includes(q);
-        const matchTags = Array.isArray(article.tags) && article.tags.some(t => t.toLowerCase().includes(q));
-        if (!matchTitle && !matchAuthor && !matchTags) return false;
-      }
+    return articles
+      .filter((article) => {
+        if (searchTerm.trim()) {
+          const q = searchTerm.toLowerCase();
+          const matchTitle = (article.title || '').toLowerCase().includes(q);
+          const matchAuthor = (article.author || '').toLowerCase().includes(q);
+          const matchTags = Array.isArray(article.tags) && article.tags.some((t) => t.toLowerCase().includes(q));
+          const matchCat = getArticleCategories(article).some((c) => c.toLowerCase().includes(q));
+          if (!matchTitle && !matchAuthor && !matchTags && !matchCat) return false;
+        }
 
-      // 2. Category filter
-      if (selectedCategory !== 'all') {
-        if (selectedCategory === '__uncategorized__') {
-          const isUncat = !article.categories || 
-            article.categories.length === 0 || 
-            (Array.isArray(article.categories) && article.categories.every(c => !c || c.toLowerCase() === 'general' || c.toLowerCase() === 'sin categoría'));
-          if (!isUncat) return false;
-        } else {
-          const target = selectedCategory.toLowerCase();
-          let matches = false;
-          if (Array.isArray(article.categories)) {
-            matches = article.categories.some(c => typeof c === 'string' && c.trim().toLowerCase() === target);
-          } else if (typeof article.categories === 'string') {
-            matches = (article.categories as string).split(',').some(c => c.trim().toLowerCase() === target);
+        if (selectedCategory !== 'all') {
+          const cats = getArticleCategories(article);
+          if (selectedCategory === '__uncategorized__') {
+            const isUncat =
+              cats.length === 0 ||
+              cats.every((c) => c.toLowerCase() === 'general' || c.toLowerCase() === 'sin categoría');
+            if (!isUncat) return false;
+          } else {
+            const target = selectedCategory.toLowerCase();
+            if (!cats.some((c) => c.toLowerCase() === target)) return false;
           }
-          if (!matches) return false;
         }
-      }
 
-      // 3. Format filter
-      if (formatFilter !== 'all') {
-        const isFb = Boolean(article.facebookPostId || (article.categories && article.categories.includes('Facebook')));
-        const isYt = Boolean(article.youtubeVideoId || article.videoUrl || (article.categories && article.categories.includes('Videos')));
-        const isWa = Boolean(article.whatsappMessageId);
-        if (formatFilter === 'facebook' && !isFb) return false;
-        if (formatFilter === 'youtube' && !isYt) return false;
-        if (formatFilter === 'whatsapp' && !isWa) return false;
-        if (formatFilter === 'standard' && (isFb || isYt || isWa)) return false;
-      }
-
-      // 4. Date filter
-      const artDate = getArticleDate(article);
-      if (dateFilter === 'today') {
-        if (artDate < startOfToday) return false;
-      } else if (dateFilter === 'last7days') {
-        if (artDate < sevenDaysAgo) return false;
-      } else if (dateFilter === 'thisMonth') {
-        if (artDate < startOfThisMonth) return false;
-      } else if (dateFilter === 'lastMonth') {
-        if (artDate < startOfLastMonth || artDate > endOfLastMonth) return false;
-      } else if (dateFilter === 'custom') {
-        if (customStartDate) {
-          const start = new Date(customStartDate + 'T00:00:00');
-          if (artDate < start) return false;
+        if (formatFilter !== 'all') {
+          if (getArticleSource(article).id !== formatFilter) return false;
         }
-        if (customEndDate) {
-          const end = new Date(customEndDate + 'T23:59:59');
-          if (artDate > end) return false;
-        }
-      }
 
-      return true;
-    }).sort((a, b) => {
-      // 5. Sorting
-      if (sortOrder === 'date_asc') {
-        return getArticleDate(a).getTime() - getArticleDate(b).getTime();
-      }
-      if (sortOrder === 'views_desc') {
-        return (b.views || 0) - (a.views || 0);
-      }
-      if (sortOrder === 'interactions_desc') {
-        return (b.interactions || 0) - (a.interactions || 0);
-      }
-      if (sortOrder === 'title_asc') {
-        return (a.title || '').localeCompare(b.title || '', 'es');
-      }
-      // Default: date_desc
-      return getArticleDate(b).getTime() - getArticleDate(a).getTime();
-    });
+        const artDate = getArticleDate(article);
+        if (dateFilter === 'today' && artDate < startOfToday) return false;
+        if (dateFilter === 'last7days' && artDate < sevenDaysAgo) return false;
+        if (dateFilter === 'thisMonth' && artDate < startOfThisMonth) return false;
+        if (dateFilter === 'lastMonth' && (artDate < startOfLastMonth || artDate > endOfLastMonth)) return false;
+        if (dateFilter === 'custom') {
+          if (customStartDate && artDate < new Date(`${customStartDate}T00:00:00`)) return false;
+          if (customEndDate && artDate > new Date(`${customEndDate}T23:59:59`)) return false;
+        }
+
+        return true;
+      })
+      .sort((a, b) => {
+        if (sortOrder === 'date_asc') return getArticleDate(a).getTime() - getArticleDate(b).getTime();
+        if (sortOrder === 'views_desc') return (b.views || 0) - (a.views || 0);
+        if (sortOrder === 'interactions_desc') return (b.interactions || 0) - (a.interactions || 0);
+        if (sortOrder === 'title_asc') return (a.title || '').localeCompare(b.title || '', 'es');
+        return getArticleDate(b).getTime() - getArticleDate(a).getTime();
+      });
   }, [articles, searchTerm, selectedCategory, formatFilter, dateFilter, customStartDate, customEndDate, sortOrder]);
 
-  const hasActiveFilters = 
-    searchTerm !== '' || 
-    selectedCategory !== 'all' || 
-    dateFilter !== 'all' || 
-    formatFilter !== 'all' || 
-    sortOrder !== 'date_desc' || 
-    customStartDate !== '' || 
+  const totalPages = Math.max(1, Math.ceil(filteredArticles.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStart = (safePage - 1) * PAGE_SIZE;
+  const pageItems = filteredArticles.slice(pageStart, pageStart + PAGE_SIZE);
+
+  const allPageSelected = pageItems.length > 0 && pageItems.every((a) => selectedIds.has(a.id));
+
+  const toggleSelectAllPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        pageItems.forEach((a) => next.delete(a.id));
+      } else {
+        pageItems.forEach((a) => next.add(a.id));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const hasActiveFilters =
+    searchTerm !== '' ||
+    selectedCategory !== 'all' ||
+    dateFilter !== 'all' ||
+    formatFilter !== 'all' ||
+    sortOrder !== 'date_desc' ||
+    customStartDate !== '' ||
     customEndDate !== '';
 
   const handleResetFilters = () => {
@@ -354,460 +493,947 @@ export default function ArticleList() {
     setCustomEndDate('');
   };
 
+  const isSyncingAny = syncingFb || syncingYt;
+
   return (
     <AdminLayout>
-      <div className="space-y-6">
-        {/* Header Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <h1 className="text-2xl lg:text-3xl font-black tracking-tight uppercase text-slate-900">Artículos</h1>
-              <Badge variant="outline" className="text-[10px] font-black uppercase tracking-wider bg-slate-100 text-slate-700 border-slate-200">
-                {articles.length} notas
-              </Badge>
-            </div>
-            <p className="text-xs font-medium text-slate-500">Gestiona, busca y filtra tus publicaciones.</p>
+      <div className="space-y-5 max-w-[1400px] mx-auto">
+        {/* Executive Header */}
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <h1 className="text-2xl font-black tracking-tight text-slate-900">Artículos</h1>
+            <p className="text-xs text-slate-500">
+              Gestión editorial, sincronización de fuentes y control de rendimiento.
+            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button 
-              variant="outline" 
-              onClick={() => setShowFbImportModal(true)}
-              className="rounded-xl border-blue-200 bg-blue-50/50 hover:bg-blue-100 text-[#1877F2] font-black uppercase text-[10px] tracking-wider px-3.5 h-9 shadow-2xs cursor-pointer"
-              title="Pega el enlace de cualquier publicación o nota de Facebook para agregarla de inmediato"
-            >
-              <Facebook className="mr-1.5 h-3.5 w-3.5 fill-[#1877F2]" />
-              Importar Post FB
-            </Button>
-            <Button 
-              variant="outline" 
-              onClick={handleSyncFacebook}
-              disabled={syncingFb}
-              className="rounded-xl border-blue-200 bg-blue-50/50 hover:bg-blue-50 text-[#1877F2] font-black uppercase text-[10px] tracking-wider px-3.5 h-9 shadow-2xs cursor-pointer"
-              title="Sincroniza publicaciones de tu página de Facebook para la sección Facebook"
-            >
-              <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5 text-[#1877F2]", syncingFb && "animate-spin")} />
-              {syncingFb ? 'Sincronizando...' : 'Sync Facebook'}
-            </Button>
-            <Button 
-              variant="outline" 
-              onClick={handleSyncYouTube}
-              disabled={syncingYt}
-              className="rounded-xl border-red-200 bg-red-50/50 hover:bg-red-50 text-red-700 font-black uppercase text-[10px] tracking-wider px-3.5 h-9 shadow-2xs cursor-pointer"
-              title="Detecta nuevos videos y transmisiones en vivo de tu canal de YouTube y los publica como notas"
-            >
-              <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5 text-red-600", syncingYt && "animate-spin")} />
-              {syncingYt ? 'Sincronizando...' : 'Sync YouTube'}
-            </Button>
-            <Button 
-              variant="outline" 
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Consolidated Import / Sync Menu */}
+            <div className="relative" ref={syncMenuRef}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSyncingAny}
+                onClick={() => setSyncMenuOpen((v) => !v)}
+                className="h-9 rounded-lg border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {isSyncingAny ? (
+                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin text-[#00AEEF]" />
+                ) : (
+                  <RefreshCw className="mr-1.5 h-3.5 w-3.5 text-slate-500" />
+                )}
+                {isSyncingAny ? 'Sincronizando...' : 'Importar / Sync'}
+                <ChevronDown className="ml-1.5 h-3.5 w-3.5 text-slate-400" />
+              </Button>
+
+              {syncMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg z-30">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSyncMenuOpen(false);
+                      setShowFbImportModal(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Facebook className="h-4 w-4 text-[#1877F2]" />
+                    <span>Importar enlace de Facebook</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSyncFacebook}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <RefreshCw className="h-4 w-4 text-[#1877F2]" />
+                    <span>Sincronizar página Facebook</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSyncYouTube}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Youtube className="h-4 w-4 text-red-600" />
+                    <span>Sincronizar canal YouTube</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
               onClick={() => setShowCoverAnalyzer(true)}
-              className="rounded-xl border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-black uppercase text-[10px] tracking-wider px-3.5 h-9 shadow-2xs cursor-pointer"
-              title="Analiza portadas en negro o sin detalle y permite cambiarlas por un mejor fotograma"
+              className="h-9 rounded-lg border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <ScanSearch className="mr-1.5 h-3.5 w-3.5 text-[#00AEEF]" />
               Revisar portadas
             </Button>
+
             <Link to="/admin/articulos/nuevo">
-              <Button className="rounded-xl bg-[#00AEEF] hover:bg-[#00AEEF]/90 text-white font-black text-xs uppercase tracking-wider px-4 h-9 shadow-md shadow-[#00AEEF]/20 cursor-pointer">
-                <Plus className="mr-1.5 h-3.5 w-3.5" /> Nueva Nota
+              <Button className="h-9 rounded-lg bg-slate-900 hover:bg-slate-800 px-4 text-xs font-semibold text-white cursor-pointer">
+                <Plus className="mr-1.5 h-3.5 w-3.5" />
+                Nueva nota
               </Button>
             </Link>
           </div>
+        </header>
+
+        {/* Minimal Hairline KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 rounded-xl border border-slate-200 bg-white">
+          {[
+            { label: 'Total publicadas', value: articles.length.toLocaleString('es-MX') },
+            { label: 'Con video', value: kpis.videoCount.toLocaleString('es-MX') },
+            { label: 'Vistas acumuladas', value: kpis.totalViews.toLocaleString('es-MX') },
+            { label: 'Últimos 7 días', value: kpis.recentWeek.toLocaleString('es-MX') },
+          ].map((stat, idx) => (
+            <div
+              key={stat.label}
+              className={cn(
+                'px-4 py-3.5 sm:px-5',
+                idx % 2 === 1 && 'border-l border-slate-200/80 lg:border-l-0'
+              )}
+            >
+              <p className="text-[11px] font-medium text-slate-500">{stat.label}</p>
+              <p className="mt-0.5 text-xl font-black tabular-nums tracking-tight text-slate-900">
+                {loading ? '—' : stat.value}
+              </p>
+            </div>
+          ))}
         </div>
 
-        {/* Filters Toolbar */}
-        <div className="p-4 bg-white rounded-3xl border border-slate-200/80 shadow-2xs space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
-            {/* Search Input */}
-            <div className="lg:col-span-4 relative">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-              <Input 
-                placeholder="Buscar por título, autor o tema..." 
-                className="pl-9 pr-8 h-9 rounded-xl border-slate-200 bg-slate-50/70 focus:bg-white text-xs font-medium"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-              {searchTerm && (
+        {/* Main Workspace Card: Toolbar + Table / Grid + Pagination */}
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          {/* Toolbar */}
+          <div className="space-y-3 border-b border-slate-100 p-4">
+            <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+              {/* Search */}
+              <div className="relative flex-1 min-w-0">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <Input
+                  placeholder="Buscar por título, autor, categoría o etiqueta..."
+                  className="h-9 rounded-lg border-slate-200 bg-slate-50/70 pl-9 pr-8 text-xs focus:bg-white"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    aria-label="Limpiar búsqueda"
+                    onClick={() => setSearchTerm('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Filters */}
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                <select
+                  aria-label="Filtrar por categoría"
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value)}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-[#00AEEF] cursor-pointer"
+                >
+                  <option value="all">Todas las categorías</option>
+                  {availableCategories.map((catName) => {
+                    const count = categoryCounts.counts[catName.toLowerCase()] || 0;
+                    return (
+                      <option key={catName} value={catName}>
+                        {catName} ({count})
+                      </option>
+                    );
+                  })}
+                  {categoryCounts.uncat > 0 && (
+                    <option value="__uncategorized__">
+                      Sin categoría ({categoryCounts.uncat})
+                    </option>
+                  )}
+                </select>
+
+                <select
+                  aria-label="Filtrar por origen"
+                  value={formatFilter}
+                  onChange={(e) => setFormatFilter(e.target.value as any)}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-[#00AEEF] cursor-pointer"
+                >
+                  <option value="all">Todos los orígenes</option>
+                  <option value="standard">Redacción</option>
+                  <option value="youtube">YouTube</option>
+                  <option value="facebook">Facebook</option>
+                  <option value="whatsapp">WhatsApp</option>
+                </select>
+
+                <select
+                  aria-label="Filtrar por fecha"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value as any)}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-[#00AEEF] cursor-pointer"
+                >
+                  <option value="all">Cualquier fecha</option>
+                  <option value="today">Hoy</option>
+                  <option value="last7days">Últimos 7 días</option>
+                  <option value="thisMonth">Este mes</option>
+                  <option value="lastMonth">Mes anterior</option>
+                  <option value="custom">Rango personalizado</option>
+                </select>
+
+                <select
+                  aria-label="Ordenar artículos"
+                  value={sortOrder}
+                  onChange={(e) => setSortOrder(e.target.value as any)}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-[#00AEEF] cursor-pointer"
+                >
+                  <option value="date_desc">Más recientes</option>
+                  <option value="date_asc">Más antiguos</option>
+                  <option value="views_desc">Más vistas</option>
+                  <option value="interactions_desc">Más interacciones</option>
+                  <option value="title_asc">Título A–Z</option>
+                </select>
+
+                {/* View Mode Toggle */}
+                <div className="hidden sm:inline-flex h-9 items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    aria-label="Vista tabla"
+                    onClick={() => setViewMode('table')}
+                    className={cn(
+                      'flex h-full w-8 items-center justify-center rounded-md transition-colors cursor-pointer',
+                      viewMode === 'table' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-400 hover:text-slate-700'
+                    )}
+                  >
+                    <LayoutList className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Vista cuadrícula"
+                    onClick={() => setViewMode('grid')}
+                    className={cn(
+                      'flex h-full w-8 items-center justify-center rounded-md transition-colors cursor-pointer',
+                      viewMode === 'grid' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-400 hover:text-slate-700'
+                    )}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Custom Date Range */}
+            {dateFilter === 'custom' && (
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-slate-600">Rango:</span>
+                <label className="flex items-center gap-1.5 text-slate-500">
+                  Desde
+                  <input
+                    type="date"
+                    value={customStartDate}
+                    onChange={(e) => setCustomStartDate(e.target.value)}
+                    className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-slate-500">
+                  Hasta
+                  <input
+                    type="date"
+                    value={customEndDate}
+                    onChange={(e) => setCustomEndDate(e.target.value)}
+                    className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800"
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* Active filters summary */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-slate-500">
+                <span>
+                  <strong className="font-semibold text-slate-900 tabular-nums">{filteredArticles.length}</strong>{' '}
+                  {filteredArticles.length === 1 ? 'resultado' : 'resultados'}
+                </span>
+                {selectedCategory !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('all')}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {selectedCategory === '__uncategorized__' ? 'Sin categoría' : selectedCategory}
+                    <X className="h-3 w-3 text-slate-400" />
+                  </button>
+                )}
+                {formatFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setFormatFilter('all')}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer capitalize"
+                  >
+                    {formatFilter}
+                    <X className="h-3 w-3 text-slate-400" />
+                  </button>
+                )}
+                {dateFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setDateFilter('all')}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Filtro de fecha activo
+                    <X className="h-3 w-3 text-slate-400" />
+                  </button>
+                )}
+              </div>
+
+              {hasActiveFilters && (
                 <button
                   type="button"
-                  onClick={() => setSearchTerm('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  onClick={handleResetFilters}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <RotateCcw className="h-3 w-3" />
+                  Restablecer
                 </button>
               )}
-            </div>
-
-            {/* Category Filter */}
-            <div className="lg:col-span-3 relative">
-              <FolderOpen className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
-              <select
-                value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs font-bold text-slate-800 cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#00AEEF]"
-              >
-                <option value="all">📁 Todas las Categorías ({articles.length})</option>
-                {availableCategories.map((catName) => {
-                  const count = categoryCounts.counts[catName.toLowerCase()] || 0;
-                  return (
-                    <option key={catName} value={catName}>
-                      {catName} {count > 0 ? `(${count})` : ''}
-                    </option>
-                  );
-                })}
-                {categoryCounts.uncat > 0 && (
-                  <option value="__uncategorized__">
-                    ⚠️ Sin Categoría / General ({categoryCounts.uncat})
-                  </option>
-                )}
-              </select>
-            </div>
-
-            {/* Date Period Filter */}
-            <div className="lg:col-span-2 relative">
-              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
-              <select
-                value={dateFilter}
-                onChange={(e) => setDateFilter(e.target.value as any)}
-                className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs font-bold text-slate-800 cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#00AEEF]"
-              >
-                <option value="all">📅 Todas las fechas</option>
-                <option value="today">Hoy</option>
-                <option value="last7days">Últimos 7 días</option>
-                <option value="thisMonth">Este mes</option>
-                <option value="lastMonth">Mes anterior</option>
-                <option value="custom">Personalizado...</option>
-              </select>
-            </div>
-
-            {/* Format Filter */}
-            <div className="lg:col-span-2 relative">
-              <Tag className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
-              <select
-                value={formatFilter}
-                onChange={(e) => setFormatFilter(e.target.value as any)}
-                className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs font-bold text-slate-800 cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#00AEEF]"
-              >
-                <option value="all">Formatos: Todos</option>
-                <option value="standard">Redacción Estándar</option>
-                <option value="youtube">Videos / YouTube</option>
-                <option value="facebook">Posts Facebook</option>
-                <option value="whatsapp">WhatsApp</option>
-              </select>
-            </div>
-
-            {/* Sort Order */}
-            <div className="lg:col-span-1 relative flex items-center">
-              <select
-                value={sortOrder}
-                onChange={(e) => setSortOrder(e.target.value as any)}
-                className="w-full h-9 px-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-bold text-slate-800 cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#00AEEF]"
-                title="Ordenar notas"
-              >
-                <option value="date_desc">Recientes</option>
-                <option value="date_asc">Antiguos</option>
-                <option value="views_desc">+ Vistas</option>
-                <option value="interactions_desc">+ Interac.</option>
-                <option value="title_asc">A-Z</option>
-              </select>
             </div>
           </div>
 
-          {/* Custom Date Range Picker when selected */}
-          {dateFilter === 'custom' && (
-            <div className="flex flex-wrap items-center gap-3 p-3 bg-slate-50 rounded-2xl border border-slate-200/80 text-xs">
-              <span className="font-bold text-slate-500 uppercase text-[10px] tracking-wider">Rango de fecha:</span>
-              <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-medium">Desde:</span>
-                <input
-                  type="date"
-                  value={customStartDate}
-                  onChange={(e) => setCustomStartDate(e.target.value)}
-                  className="h-8 px-2 rounded-lg border border-slate-200 bg-white text-xs font-bold"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-medium">Hasta:</span>
-                <input
-                  type="date"
-                  value={customEndDate}
-                  onChange={(e) => setCustomEndDate(e.target.value)}
-                  className="h-8 px-2 rounded-lg border border-slate-200 bg-white text-xs font-bold"
-                />
-              </div>
-              {(customStartDate || customEndDate) && (
+          {/* Bulk Action Bar */}
+          {selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-2.5 text-white text-xs">
+              <span className="font-semibold tabular-nums">
+                {selectedIds.size} {selectedIds.size === 1 ? 'seleccionado' : 'seleccionados'}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={bulkBusy}
+                  onClick={() => handleBulkVideoAspect('horizontal')}
+                  className="h-7 rounded-md bg-white/10 hover:bg-white/20 px-2.5 text-[11px] font-medium text-white cursor-pointer"
+                >
+                  <RectangleHorizontal className="mr-1 h-3.5 w-3.5" />
+                  Horizontal
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={bulkBusy}
+                  onClick={() => handleBulkVideoAspect('vertical')}
+                  className="h-7 rounded-md bg-white/10 hover:bg-white/20 px-2.5 text-[11px] font-medium text-white cursor-pointer"
+                >
+                  <RectangleVertical className="mr-1 h-3.5 w-3.5" />
+                  Vertical
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={bulkBusy}
+                  onClick={() => setDeleteTarget({ mode: 'bulk', ids: Array.from(selectedIds) })}
+                  className="h-7 rounded-md bg-red-600 hover:bg-red-700 px-2.5 text-[11px] font-medium text-white cursor-pointer"
+                >
+                  <Trash2 className="mr-1 h-3.5 w-3.5" />
+                  Eliminar
+                </Button>
                 <button
                   type="button"
-                  onClick={() => { setCustomStartDate(''); setCustomEndDate(''); }}
-                  className="text-[10px] text-red-500 hover:underline font-bold cursor-pointer"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="ml-1 text-[11px] text-slate-300 hover:text-white cursor-pointer"
                 >
-                  Limpiar fechas
+                  Cancelar
                 </button>
-              )}
+              </div>
             </div>
           )}
 
-          {/* Bottom summary and Active Filter Chips */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-bold text-slate-500">
-                Mostrando <strong className="text-slate-900">{filteredArticles.length}</strong> de {articles.length} notas
-              </span>
-
-              {selectedCategory !== 'all' && (
-                <Badge variant="outline" className="bg-blue-50 text-[#00AEEF] border-blue-200 text-[10px] font-bold flex items-center gap-1">
-                  <span>Cat: {selectedCategory === '__uncategorized__' ? 'Sin Categoría' : selectedCategory}</span>
-                  <button type="button" onClick={() => setSelectedCategory('all')} className="hover:text-blue-900 cursor-pointer">
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
-              )}
-
-              {dateFilter !== 'all' && (
-                <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px] font-bold flex items-center gap-1">
-                  <span>
-                    Fecha: {
-                      dateFilter === 'today' ? 'Hoy' :
-                      dateFilter === 'last7days' ? 'Últimos 7 días' :
-                      dateFilter === 'thisMonth' ? 'Este mes' :
-                      dateFilter === 'lastMonth' ? 'Mes anterior' : 'Personalizada'
-                    }
-                  </span>
-                  <button type="button" onClick={() => setDateFilter('all')} className="hover:text-emerald-900 cursor-pointer">
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
-              )}
-
-              {formatFilter !== 'all' && (
-                <Badge variant="outline" className="bg-purple-50 text-purple-700 border-purple-200 text-[10px] font-bold flex items-center gap-1">
-                  <span>Formato: {formatFilter}</span>
-                  <button type="button" onClick={() => setFormatFilter('all')} className="hover:text-purple-900 cursor-pointer">
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
+          {/* Content */}
+          {loading ? (
+            <div className="divide-y divide-slate-100">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="flex items-center gap-4 px-5 py-4 animate-pulse">
+                  <div className="h-4 w-4 rounded bg-slate-100" />
+                  <div className="h-11 w-[72px] rounded-md bg-slate-100 shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3.5 w-2/3 rounded bg-slate-100" />
+                    <div className="h-2.5 w-1/3 rounded bg-slate-100" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : filteredArticles.length === 0 ? (
+            <div className="py-16 px-6 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-900">Sin resultados para estos filtros</p>
+              <p className="text-xs text-slate-500">Prueba ajustando la búsqueda o limpia los filtros activos.</p>
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleResetFilters}
+                  className="mt-2 h-8 rounded-lg text-xs cursor-pointer"
+                >
+                  Limpiar filtros
+                </Button>
               )}
             </div>
-
-            {hasActiveFilters && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleResetFilters}
-                className="h-7 text-[11px] font-bold text-red-500 hover:text-red-700 hover:bg-red-50 cursor-pointer px-2"
-              >
-                <RotateCcw className="mr-1 h-3 w-3" /> Limpiar filtros
-              </Button>
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-[2rem] border-none bg-white shadow-sm overflow-hidden">
-          <Table>
-            <TableHeader className="bg-slate-50/50">
-              <TableRow className="hover:bg-transparent border-slate-50">
-                <TableHead className="font-black text-[10px] uppercase tracking-widest text-slate-400 py-6">Artículo</TableHead>
-                <TableHead className="font-black text-[10px] uppercase tracking-widest text-slate-400">Categorías</TableHead>
-                <TableHead className="font-black text-[10px] uppercase tracking-widest text-slate-400">Fecha</TableHead>
-                <TableHead className="font-black text-[10px] uppercase tracking-widest text-slate-400 text-center">Rendimiento</TableHead>
-                <TableHead className="font-black text-[10px] uppercase tracking-widest text-slate-400 text-right">Acciones</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {loading ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-center py-20">
-                    <div className="flex justify-center">
-                      <div className="h-8 w-8 animate-spin rounded-full border-4 border-[#00AEEF] border-t-transparent"></div>
+          ) : viewMode === 'grid' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
+              {pageItems.map((article) => {
+                const src = getArticleSource(article);
+                const cats = getArticleCategories(article);
+                const isSelected = selectedIds.has(article.id);
+                return (
+                  <div
+                    key={article.id}
+                    className={cn(
+                      'group flex flex-col overflow-hidden rounded-xl border bg-white transition-colors',
+                      isSelected ? 'border-[#00AEEF] ring-1 ring-[#00AEEF]/30' : 'border-slate-200 hover:border-slate-300'
+                    )}
+                  >
+                    <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
+                      <img
+                        src={getSafeImageUrl(article.imageUrl)}
+                        alt={article.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectOne(article.id)}
+                        aria-label={`Seleccionar ${article.title}`}
+                        className="absolute top-2.5 left-2.5 h-4 w-4 rounded accent-[#00AEEF] cursor-pointer"
+                      />
+                      {article.videoUrl && (
+                        <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-slate-950/80 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                          <Play className="h-2.5 w-2.5 fill-white" />
+                          {article.videoAspectRatio === 'vertical' ? '9:16' : '16:9'}
+                        </span>
+                      )}
                     </div>
-                  </TableCell>
-                </TableRow>
-              ) : filteredArticles.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-center py-20 text-slate-400 font-medium">
-                    No se encontraron artículos.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                filteredArticles.map((article) => (
-                  <TableRow key={article.id} className="hover:bg-slate-50/50 border-slate-50 transition-colors">
-                    <TableCell className="py-6">
-                      <div className="flex items-center gap-4">
-                        <div className="h-12 w-12 rounded-xl bg-slate-100 overflow-hidden shrink-0">
-                          <img 
-                            src={getSafeImageUrl(article.imageUrl)} 
-                            alt="" 
-                            className="h-full w-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
+                    <div className="flex flex-1 flex-col justify-between p-3.5 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-500">
+                          <span className={cn('h-1.5 w-1.5 rounded-full', src.dot)} />
+                          <span>{src.label}</span>
+                          <span>·</span>
+                          <span>{formatDateSafe(article)}</span>
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="font-black text-slate-900 truncate max-w-[200px] lg:max-w-md">{article.title}</p>
-                            {(article.facebookPostId || (article.categories && article.categories.includes('Facebook'))) ? (
-                              <Badge className="bg-blue-50 text-[#1877F2] border-blue-200 text-[8px] font-black uppercase tracking-wider shrink-0 px-2 py-0.5">
-                                Facebook
-                              </Badge>
-                            ) : article.whatsappMessageId ? (
-                              <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[8px] font-black uppercase tracking-wider shrink-0 px-2 py-0.5">
-                                WhatsApp
-                              </Badge>
-                            ) : (article.youtubeVideoId || article.videoUrl) ? (
-                              <Badge className={cn(
-                                "border text-[8px] font-black uppercase tracking-wider shrink-0 px-2 py-0.5",
-                                article.isLiveStream 
-                                  ? "bg-red-50 text-red-600 border-red-200" 
-                                  : "bg-red-50/50 text-red-700 border-red-100"
-                              )}>
-                                {article.isLiveStream ? '🔴 En vivo' : 'YouTube'}
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{article.author}</p>
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        {article.categories?.slice(0, 2).map(cat => (
-                          <Badge key={cat} variant="secondary" className="bg-slate-100 text-slate-600 border-none text-[9px] font-black uppercase tracking-widest px-2">
-                            {cat}
-                          </Badge>
-                        ))}
-                        {article.categories && article.categories.length > 2 && (
-                          <Badge variant="secondary" className="bg-slate-100 text-slate-400 border-none text-[9px] font-black uppercase tracking-widest px-2">
-                            +{article.categories.length - 2}
-                          </Badge>
+                        <Link
+                          to={`/admin/articulos/editar/${article.id}`}
+                          className="block text-sm font-bold leading-snug text-slate-900 hover:text-[#00AEEF] line-clamp-2"
+                        >
+                          {article.title}
+                        </Link>
+                        {cats.length > 0 && (
+                          <p className="text-[11px] text-slate-400 truncate">{cats.slice(0, 3).join(', ')}</p>
                         )}
                       </div>
-                    </TableCell>
-                    <TableCell className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                      {format(getArticleDate(article), "d MMM, yyyy", { locale: es })}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-center gap-4 text-[10px] font-black">
-                        <span className="flex items-center gap-1 text-[#00AEEF]"><Eye className="h-3 w-3" /> {article.views}</span>
-                        <span className="flex items-center gap-1 text-[#ED1C24]"><MessageCircle className="h-3 w-3" /> {article.interactions}</span>
+                      <div className="flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
+                        <span className="inline-flex items-center gap-1 font-medium tabular-nums text-slate-600">
+                          <Eye className="h-3.5 w-3.5 text-slate-400" />
+                          {(article.views || 0).toLocaleString('es-MX')}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyLink(article.slug)}
+                            className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 cursor-pointer"
+                            title="Copiar enlace"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          <Link
+                            to={`/nota/${article.slug}`}
+                            target="_blank"
+                            className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-900"
+                            title="Ver publicada"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </Link>
+                          <Link
+                            to={`/admin/articulos/editar/${article.id}`}
+                            className="flex h-7 w-7 items-center justify-center rounded-md border border-sky-200 bg-sky-50 text-[#0284C7] hover:bg-[#00AEEF] hover:border-[#00AEEF] hover:text-white"
+                            title="Editar"
+                          >
+                            <Edit className="h-3.5 w-3.5" />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget({ mode: 'single', article })}
+                            className="flex h-7 w-7 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-600 hover:bg-red-600 hover:border-red-600 hover:text-white cursor-pointer"
+                            title="Eliminar"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-1">
-                        <Link to={`/nota/${article.slug}`} target="_blank">
-                          <Button variant="ghost" size="icon" className="h-10 w-10 rounded-xl hover:bg-[#FFF200]/20 hover:text-slate-900">
-                            <ExternalLink className="h-4 w-4" />
-                          </Button>
-                        </Link>
-                        <Link to={`/admin/articulos/editar/${article.id}`}>
-                          <Button variant="ghost" size="icon" className="h-10 w-10 rounded-xl hover:bg-[#00AEEF]/10 hover:text-[#00AEEF]">
-                            <Edit className="h-4 w-4" />
-                          </Button>
-                        </Link>
-                        <Button 
-                          variant="ghost" 
-                          size="icon" 
-                          className="h-10 w-10 rounded-xl hover:bg-[#ED1C24]/10 hover:text-[#ED1C24]"
-                          onClick={() => handleDelete(article.id)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <>
+              {/* Desktop Data Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-slate-100 bg-slate-50/70 hover:bg-slate-50/70">
+                      <TableHead className="w-10 pl-4">
+                        <input
+                          type="checkbox"
+                          checked={allPageSelected}
+                          onChange={toggleSelectAllPage}
+                          aria-label="Seleccionar página"
+                          className="h-4 w-4 rounded accent-[#00AEEF] cursor-pointer"
+                        />
+                      </TableHead>
+                      <TableHead className="text-[11px] font-semibold text-slate-500">Publicación</TableHead>
+                      <TableHead className="text-[11px] font-semibold text-slate-500">Categorías</TableHead>
+                      <TableHead className="w-32 text-[11px] font-semibold text-slate-500">Fecha</TableHead>
+                      <TableHead className="w-36 text-[11px] font-semibold text-slate-500">Rendimiento</TableHead>
+                      <TableHead className="w-[152px] sticky right-0 z-10 border-l border-slate-100 bg-slate-50 pr-4 text-right text-[11px] font-semibold text-slate-600">
+                        Acciones
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pageItems.map((article) => {
+                      const src = getArticleSource(article);
+                      const cats = getArticleCategories(article);
+                      const views = Number(article.views) || 0;
+                      const barPct = Math.min(100, Math.round((views / kpis.maxViews) * 100));
+                      const isSelected = selectedIds.has(article.id);
+
+                      return (
+                        <TableRow
+                          key={article.id}
+                          className={cn(
+                            'border-slate-100 transition-colors',
+                            isSelected ? 'bg-sky-50/50 hover:bg-sky-50/70' : 'hover:bg-slate-50/70'
+                          )}
                         >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                          <TableCell className="pl-4 align-middle">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectOne(article.id)}
+                              aria-label={`Seleccionar ${article.title}`}
+                              className="h-4 w-4 rounded accent-[#00AEEF] cursor-pointer"
+                            />
+                          </TableCell>
+                          <TableCell className="py-3.5">
+                            <div className="flex items-center gap-3.5 min-w-0">
+                              <div className="relative h-11 w-[72px] shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100">
+                                <img
+                                  src={getSafeImageUrl(article.imageUrl)}
+                                  alt=""
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                />
+                                {article.videoUrl && (
+                                  <span className="absolute inset-0 flex items-center justify-center bg-slate-950/30">
+                                    <Play className="h-3.5 w-3.5 text-white fill-white" />
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0 space-y-0.5">
+                                <Link
+                                  to={`/admin/articulos/editar/${article.id}`}
+                                  className="block max-w-[240px] lg:max-w-[300px] xl:max-w-[420px] truncate text-[13px] font-bold text-slate-900 hover:text-[#00AEEF]"
+                                  title={article.title}
+                                >
+                                  {article.title}
+                                </Link>
+                                <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                                  <span className="inline-flex items-center gap-1 font-medium">
+                                    <span className={cn('h-1.5 w-1.5 rounded-full', src.dot)} />
+                                    {src.label}
+                                  </span>
+                                  {article.videoUrl && (
+                                    <>
+                                      <span className="text-slate-300">·</span>
+                                      <span className="tabular-nums font-medium text-slate-500">
+                                        {article.videoAspectRatio === 'vertical' ? '9:16' : '16:9'}
+                                      </span>
+                                    </>
+                                  )}
+                                  {article.author && (
+                                    <>
+                                      <span className="text-slate-300">·</span>
+                                      <span className="truncate max-w-[160px]">{article.author}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell className="align-middle">
+                            <div className="flex flex-wrap gap-1 max-w-[200px]">
+                              {cats.slice(0, 2).map((cat) => (
+                                <span
+                                  key={cat}
+                                  className="inline-flex rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600"
+                                >
+                                  {cat}
+                                </span>
+                              ))}
+                              {cats.length > 2 && (
+                                <span className="inline-flex rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+                                  +{cats.length - 2}
+                                </span>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="align-middle whitespace-nowrap text-xs tabular-nums text-slate-600">
+                            {formatDateSafe(article)}
+                          </TableCell>
+                          <TableCell className="align-middle">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-3 text-xs tabular-nums">
+                                <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                                  <Eye className="h-3 w-3 text-slate-400" />
+                                  {views.toLocaleString('es-MX')}
+                                </span>
+                                <span className="inline-flex items-center gap-1 text-slate-400">
+                                  <MessageCircle className="h-3 w-3" />
+                                  {article.interactions || 0}
+                                </span>
+                              </div>
+                              <div className="h-1 w-24 overflow-hidden rounded-full bg-slate-100">
+                                <div
+                                  className="h-full rounded-full bg-[#00AEEF]"
+                                  style={{ width: `${barPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell
+                            className={cn(
+                              'sticky right-0 z-10 border-l border-slate-100 pr-4 align-middle text-right transition-colors',
+                              isSelected ? 'bg-sky-50' : 'bg-white'
+                            )}
+                          >
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyLink(article.slug)}
+                                title="Copiar enlace"
+                                aria-label="Copiar enlace"
+                                className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-slate-400 hover:text-slate-900 transition-colors cursor-pointer"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                              <Link
+                                to={`/nota/${article.slug}`}
+                                target="_blank"
+                                title="Abrir nota publicada"
+                                aria-label="Abrir nota publicada"
+                                className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:text-slate-950 transition-colors"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </Link>
+                              <Link
+                                to={`/admin/articulos/editar/${article.id}`}
+                                title="Editar artículo"
+                                aria-label="Editar artículo"
+                                className="flex h-8 w-8 items-center justify-center rounded-md border border-sky-200 bg-sky-50 text-[#0284C7] hover:bg-[#00AEEF] hover:border-[#00AEEF] hover:text-white transition-colors"
+                              >
+                                <Edit className="h-3.5 w-3.5" />
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget({ mode: 'single', article })}
+                                title="Eliminar artículo"
+                                aria-label="Eliminar artículo"
+                                className="flex h-8 w-8 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-600 hover:bg-red-600 hover:border-red-600 hover:text-white transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {/* Mobile Native List */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {pageItems.map((article) => {
+                  const src = getArticleSource(article);
+                  const isSelected = selectedIds.has(article.id);
+                  return (
+                    <div
+                      key={article.id}
+                      className={cn(
+                        'flex items-start gap-3 p-3.5 transition-colors',
+                        isSelected && 'bg-sky-50/50'
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectOne(article.id)}
+                        aria-label={`Seleccionar ${article.title}`}
+                        className="mt-1 h-4 w-4 shrink-0 rounded accent-[#00AEEF]"
+                      />
+                      <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100">
+                        <img
+                          src={getSafeImageUrl(article.imageUrl)}
+                          alt=""
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                        {article.videoUrl && (
+                          <span className="absolute inset-0 flex items-center justify-center bg-slate-950/30">
+                            <Play className="h-3.5 w-3.5 text-white fill-white" />
+                          </span>
+                        )}
                       </div>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <Link
+                          to={`/admin/articulos/editar/${article.id}`}
+                          className="block text-[13px] font-bold leading-snug text-slate-900 line-clamp-2"
+                        >
+                          {article.title}
+                        </Link>
+                        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-slate-500">
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <span className={cn('h-1.5 w-1.5 rounded-full', src.dot)} />
+                            {src.label}
+                          </span>
+                          <span>{formatDateSafe(article)}</span>
+                          <span className="tabular-nums">{(article.views || 0).toLocaleString('es-MX')} vistas</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-1.5">
+                          <Link
+                            to={`/admin/articulos/editar/${article.id}`}
+                            aria-label="Editar artículo"
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-bold text-[#0284C7]"
+                          >
+                            <Edit className="h-3.5 w-3.5" />
+                            Editar
+                          </Link>
+                          <Link
+                            to={`/nota/${article.slug}`}
+                            target="_blank"
+                            aria-label="Ver nota"
+                            className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyLink(article.slug)}
+                            aria-label="Copiar enlace"
+                            className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget({ mode: 'single', article })}
+                            aria-label="Eliminar artículo"
+                            className="ml-auto flex h-8 w-8 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {/* Pagination Footer */}
+          {!loading && filteredArticles.length > PAGE_SIZE && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/50 px-4 py-3 text-xs">
+              <span className="text-slate-500 tabular-nums">
+                Mostrando <strong className="text-slate-900">{pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filteredArticles.length)}</strong> de{' '}
+                <strong className="text-slate-900">{filteredArticles.length}</strong>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="h-8 rounded-md px-2.5 text-xs cursor-pointer"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5 mr-0.5" />
+                  Anterior
+                </Button>
+                <span className="px-2 text-xs font-semibold tabular-nums text-slate-700">
+                  {safePage} / {totalPages}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="h-8 rounded-md px-2.5 text-xs cursor-pointer"
+                >
+                  Siguiente
+                  <ChevronRight className="h-3.5 w-3.5 ml-0.5" />
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* MODAL PARA IMPORTAR POST INDIVIDUAL DE FACEBOOK */}
+      {/* Modal: Importar enlace de Facebook */}
       <AnimatePresence>
         {showFbImportModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm"
+              className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
               onClick={() => !importingFbPost && setShowFbImportModal(false)}
             />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="relative w-full max-w-lg bg-white rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-100 z-10 space-y-6"
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
+              className="relative z-10 w-full max-w-lg space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-2xl"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-2xl bg-[#1877F2]/10 text-[#1877F2] flex items-center justify-center">
-                    <Facebook className="h-5 w-5 fill-[#1877F2]" />
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#1877F2]/10 text-[#1877F2]">
+                    <Facebook className="h-5 w-5" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-black uppercase tracking-tight text-slate-900">
-                      Importar Post de Facebook
-                    </h3>
-                    <p className="text-[11px] text-slate-400 font-medium">
-                      Publicación exclusiva en la sección Facebook
-                    </p>
+                    <h3 className="text-sm font-black text-slate-900">Importar publicación de Facebook</h3>
+                    <p className="text-xs text-slate-500">Se guarda en la sección Facebook.</p>
                   </div>
                 </div>
-                <button 
+                <button
+                  type="button"
                   disabled={importingFbPost}
                   onClick={() => setShowFbImportModal(false)}
-                  className="h-8 w-8 rounded-full bg-slate-100 text-slate-400 hover:text-slate-700 flex items-center justify-center transition-colors cursor-pointer"
+                  aria-label="Cerrar"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-500 hover:text-slate-900 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
               <form onSubmit={handleImportSingleFacebookPost} className="space-y-4">
-                <div className="space-y-2">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">
-                    Enlace de la publicación de Facebook
-                  </label>
-                  <Input 
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-700">URL de la publicación, video o Reel</label>
+                  <Input
                     type="url"
-                    placeholder="https://www.facebook.com/zapotlan.grafico/posts/... o enlace compartido"
+                    placeholder="https://www.facebook.com/..."
                     value={fbPostUrl}
                     onChange={(e) => setFbPostUrl(e.target.value)}
                     disabled={importingFbPost}
-                    className="h-12 rounded-2xl border-slate-200 bg-slate-50 focus:bg-white text-xs transition-colors"
+                    className="h-10 rounded-lg border-slate-200 text-xs"
                     required
                   />
-                  <p className="text-[10px] text-slate-400 leading-relaxed pl-1">
-                    Pega cualquier enlace de publicación, video o reel de Facebook. La IA extraerá el texto, fotos y formato, guardándolo como un artículo exclusivo de la sección Facebook.
-                  </p>
                 </div>
-
-                <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+                <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     disabled={importingFbPost}
                     onClick={() => setShowFbImportModal(false)}
-                    className="rounded-xl text-xs font-bold text-slate-500"
+                    className="h-9 rounded-lg text-xs cursor-pointer"
                   >
                     Cancelar
                   </Button>
                   <Button
                     type="submit"
                     disabled={importingFbPost || !fbPostUrl.trim()}
-                    className="rounded-xl bg-[#1877F2] hover:bg-[#1877F2]/90 text-white font-black text-xs uppercase tracking-wider px-5 shadow-md shadow-[#1877F2]/20"
+                    className="h-9 rounded-lg bg-[#1877F2] hover:bg-[#1465ce] px-4 text-xs font-semibold text-white cursor-pointer"
                   >
                     {importingFbPost ? (
                       <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
                         Importando...
                       </>
                     ) : (
-                      <>
-                        <Facebook className="mr-1.5 h-3.5 w-3.5 fill-white" />
-                        Importar y Publicar
-                      </>
+                      'Importar y publicar'
                     )}
                   </Button>
                 </div>
               </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Custom Delete Confirmation Modal */}
+      <AnimatePresence>
+        {deleteTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
+              onClick={() => !deleting && setDeleteTarget(null)}
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
+              className="relative z-10 w-full max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-2xl"
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-600">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-black text-slate-900">
+                    {deleteTarget.mode === 'single'
+                      ? '¿Eliminar este artículo?'
+                      : `¿Eliminar ${deleteTarget.ids.length} artículos?`}
+                  </h3>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    {deleteTarget.mode === 'single'
+                      ? `Se eliminará permanentemente "${deleteTarget.article.title}". Esta acción no se puede deshacer.`
+                      : 'Los artículos seleccionados se eliminarán permanentemente de Firestore.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={deleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="h-9 rounded-lg text-xs cursor-pointer"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="button"
+                  disabled={deleting}
+                  onClick={confirmDelete}
+                  className="h-9 rounded-lg bg-red-600 hover:bg-red-700 px-4 text-xs font-semibold text-white cursor-pointer"
+                >
+                  {deleting ? (
+                    <>
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      Eliminando...
+                    </>
+                  ) : (
+                    'Eliminar'
+                  )}
+                </Button>
+              </div>
             </motion.div>
           </div>
         )}
@@ -823,4 +1449,3 @@ export default function ArticleList() {
     </AdminLayout>
   );
 }
-
