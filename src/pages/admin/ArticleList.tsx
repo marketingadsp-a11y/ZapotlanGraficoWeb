@@ -32,7 +32,8 @@ import {
   ArrowUpDown,
   Tag,
   RotateCcw,
-  FolderOpen
+  FolderOpen,
+  ScanSearch
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -42,6 +43,7 @@ import { getSafeImageUrl, cn } from '@/lib/utils';
 import { useSettings } from '@/lib/SettingsContext';
 import { syncYouTubeVideosToArticles } from '@/lib/youtubeSync';
 import { syncFacebookPostsToArticles, generateFacebookArticleSlug } from '@/lib/facebookSync';
+import BlackCoverAnalyzer from '@/components/admin/BlackCoverAnalyzer';
 import { AnimatePresence, motion } from 'motion/react';
 
 export default function ArticleList() {
@@ -61,6 +63,7 @@ export default function ArticleList() {
   const [syncingYt, setSyncingYt] = useState(false);
   const [syncingFb, setSyncingFb] = useState(false);
   const [showFbImportModal, setShowFbImportModal] = useState(false);
+  const [showCoverAnalyzer, setShowCoverAnalyzer] = useState(false);
   const [fbPostUrl, setFbPostUrl] = useState('');
   const [importingFbPost, setImportingFbPost] = useState(false);
 
@@ -394,6 +397,15 @@ export default function ArticleList() {
             >
               <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5 text-red-600", syncingYt && "animate-spin")} />
               {syncingYt ? 'Sincronizando...' : 'Sync YouTube'}
+            </Button>
+            <Button 
+              variant="outline" 
+              onClick={() => setShowCoverAnalyzer(true)}
+              className="rounded-xl border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-black uppercase text-[10px] tracking-wider px-3.5 h-9 shadow-2xs cursor-pointer"
+              title="Analiza portadas en negro o sin detalle y permite cambiarlas por un mejor fotograma"
+            >
+              <ScanSearch className="mr-1.5 h-3.5 w-3.5 text-[#00AEEF]" />
+              Revisar portadas
             </Button>
             <Link to="/admin/articulos/nuevo">
               <Button className="rounded-xl bg-[#00AEEF] hover:bg-[#00AEEF]/90 text-white font-black text-xs uppercase tracking-wider px-4 h-9 shadow-md shadow-[#00AEEF]/20 cursor-pointer">
@@ -800,6 +812,14 @@ export default function ArticleList() {
           </div>
         )}
       </AnimatePresence>
+
+      {showCoverAnalyzer && (
+        <BlackCoverAnalyzer
+          articles={articles}
+          categories={categories.map((c) => c.name)}
+          onClose={() => setShowCoverAnalyzer(false)}
+        />
+      )}
     </AdminLayout>
   );
 }

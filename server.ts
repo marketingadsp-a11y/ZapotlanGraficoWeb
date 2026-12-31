@@ -8,6 +8,7 @@ import fs from "fs";
 import whapiWebhookHandler from "./api/webhook-whapi";
 import mcpHandler from "./api/mcp";
 import firebaseQuotaHandler from "./api/firebase-quota";
+import thumbnailAnalyzerHandler from "./api/thumbnail-analyzer";
 import youtubeChannelHandler from "./api/youtube-channel-videos";
 
 dotenv.config({ path: ".env.local" });
@@ -358,6 +359,9 @@ async function startServer() {
 
   // Firebase Firestore daily quota monitoring endpoint (for Admin Dashboard)
   app.get("/api/firebase-quota", firebaseQuotaHandler);
+
+  // Black/dark video cover analyzer & ImgBB uploader (for Admin Articles)
+  app.post("/api/thumbnail-analyzer", thumbnailAnalyzerHandler);
 
   // Facebook Webhook Handshake for Meta for Developers / Zapier / Make
   app.get("/api/webhook-facebook", (req, res) => {
