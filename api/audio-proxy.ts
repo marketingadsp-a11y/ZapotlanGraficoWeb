@@ -20,11 +20,11 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  if (!driveId) {
-    return res.status(400).json({ error: "Missing file id or valid Google Drive URL" });
+  if (!driveId || !/^[a-zA-Z0-9_-]{10,120}$/.test(String(driveId))) {
+    return res.status(400).json({ error: "Missing or invalid file id or Google Drive URL" });
   }
 
-  const targetUrl = `https://drive.usercontent.google.com/download?id=${driveId}&export=download`;
+  const targetUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(String(driveId))}&export=download`;
 
   try {
     const requestHeaders: Record<string, string> = {
@@ -56,6 +56,11 @@ export default async function handler(req: any, res: any) {
       res.setHeader("Cache-Control", "public, max-age=86400");
     }
 
+    driveRes.data.on("error", (streamErr: any) => {
+      console.error("Audio stream error:", streamErr?.message);
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    });
     driveRes.data.pipe(res);
   } catch (error: any) {
     console.error("Error streaming audio from Google Drive:", error?.message);

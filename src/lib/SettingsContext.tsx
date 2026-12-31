@@ -20,20 +20,33 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const unsubSite = onSnapshot(doc(db, 'config', 'site'), (docSnap) => {
-      if (docSnap.exists()) {
-        setSettings(docSnap.data() as SiteSettings);
+    const unsubSite = onSnapshot(
+      doc(db, 'config', 'site'),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          setSettings(docSnap.data() as SiteSettings);
+        }
+        setLoading(false);
+      },
+      (err) => {
+        console.warn('Settings snapshot error:', err.message);
+        setLoading(false);
       }
-      setLoading(false);
-    });
+    );
 
-    const unsubCategories = onSnapshot(collection(db, 'categories'), (catSnap) => {
-      const list: Category[] = [];
-      catSnap.forEach((d) => {
-        list.push({ id: d.id, ...d.data() } as Category);
-      });
-      setCategories(list);
-    });
+    const unsubCategories = onSnapshot(
+      collection(db, 'categories'),
+      (catSnap) => {
+        const list: Category[] = [];
+        catSnap.forEach((d) => {
+          list.push({ id: d.id, ...d.data() } as Category);
+        });
+        setCategories(list);
+      },
+      (err) => {
+        console.warn('Categories snapshot error:', err.message);
+      }
+    );
 
     return () => {
       unsubSite();

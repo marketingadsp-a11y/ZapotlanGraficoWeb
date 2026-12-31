@@ -107,17 +107,33 @@ export default function ArticleDetail() {
     const url = window.location.href;
     
     if (platform === 'copy') {
-      navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(url);
       toast.success('Enlace copiado al portapapeles');
-    } else {
-      // Log share activity
+      return;
+    }
+
+    const encodedUrl = encodeURIComponent(url);
+    const encodedTitle = encodeURIComponent(article.title || settings.siteName);
+    const shareUrl =
+      platform === 'facebook'
+        ? `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`
+        : platform === 'twitter'
+          ? `https://twitter.com/intent/tweet?url=${encodedUrl}&text=${encodedTitle}`
+          : '';
+
+    if (shareUrl) {
+      window.open(shareUrl, '_blank', 'noopener,noreferrer');
+    }
+
+    try {
       await addDoc(collection(db, 'activity'), {
         type: 'share',
         articleId: article.id,
         timestamp: Timestamp.now(),
         userId: 'anonymous'
       });
-      toast.info(`Compartiendo en ${platform}...`);
+    } catch (err) {
+      console.warn('Could not log share activity:', err);
     }
   };
 
@@ -182,14 +198,18 @@ export default function ArticleDetail() {
               {settings.showAuthor !== false && (
                 <div className="flex items-center gap-2">
                   <div className="h-8 w-8 rounded-full bg-[#00AEEF] flex items-center justify-center text-white font-black">
-                    {article.author[0]}
+                    {(article.author || 'Z')[0]}
                   </div>
-                  <span className="text-slate-900">{article.author}</span>
+                  <span className="text-slate-900">{article.author || 'Redacción'}</span>
                 </div>
               )}
               <div className="flex items-center gap-2">
                 <Calendar className="h-4 w-4 text-[#ED1C24]" />
-                <span>{format(article.createdAt.toDate(), "d 'de' MMMM, yyyy", { locale: es })}</span>
+                <span>
+                  {article.createdAt && typeof (article.createdAt as any).toDate === 'function'
+                    ? format((article.createdAt as any).toDate(), "d 'de' MMMM, yyyy", { locale: es })
+                    : ''}
+                </span>
               </div>
               <div className="flex items-center gap-2">
                 <Eye className="h-4 w-4 text-[#00AEEF]" />
@@ -211,12 +231,23 @@ export default function ArticleDetail() {
                 article.videoAspectRatio === 'vertical' ? "" : "aspect-video"
               )}>
                 <iframe
-                  src={article.videoUrl.includes('facebook.com') || article.videoUrl.includes('fb.watch') || article.videoUrl.includes('fb.me')
-                    ? `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(article.videoUrl)}&show_text=0`
-                    : article.videoUrl.includes('youtube.com') || article.videoUrl.includes('youtu.be')
-                      ? article.videoUrl.replace('watch?v=', 'embed/').split('&')[0].replace('youtu.be/', 'youtube.com/embed/')
-                      : article.videoUrl
-                  }
+                  title={article.title || 'Video del artículo'}
+                  src={(() => {
+                    const raw = article.videoUrl || '';
+                    if (raw.includes('facebook.com') || raw.includes('fb.watch') || raw.includes('fb.me')) {
+                      return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(raw)}&show_text=0`;
+                    }
+                    const ytMatch = raw.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|live\/|shorts\/))([\w-]{11})/);
+                    if (ytMatch) {
+                      return `https://www.youtube.com/embed/${ytMatch[1]}`;
+                    }
+                    try {
+                      const parsed = new URL(raw);
+                      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? raw : 'about:blank';
+                    } catch {
+                      return 'about:blank';
+                    }
+                  })()}
                   className="h-full w-full border-0 animate-fade-in"
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen

@@ -104,14 +104,19 @@ export default function Subscribers() {
       // Header matching Excel localization standards
       let csvContent = "Nombre,Número Celular,Fecha de Registro\n";
       
+      const sanitizeCsvCell = (raw: string) => {
+        const value = String(raw ?? '');
+        const neutralized = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+        return `"${neutralized.replace(/"/g, '""')}"`;
+      };
+
       subscribers.forEach(sub => {
         const formattedDate = sub.createdAt 
           ? format(sub.createdAt.toDate(), "dd/MM/yyyy HH:mm:ss") 
           : "N/A";
         
-        // Escape dynamic spaces and quotes safely
-        const escapedName = `"${sub.name.replace(/"/g, '""')}"`;
-        const escapedPhone = `"${sub.phoneNumber}"`;
+        const escapedName = sanitizeCsvCell(sub.name);
+        const escapedPhone = sanitizeCsvCell(sub.phoneNumber);
         
         csvContent += `${escapedName},${escapedPhone},${formattedDate}\n`;
       });
@@ -127,6 +132,7 @@ export default function Subscribers() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
       
       toast.success("Excel (CSV) generado con éxito. Revisa tus descargas.");
     } catch (error) {

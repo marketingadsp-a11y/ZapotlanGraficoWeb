@@ -421,13 +421,11 @@ export default function CategorySmartAnalyzer({
     return { total, generalCount, selectedCount, highConfidenceCount, missingCats };
   }, [items, categories]);
 
-  // Toggle selection for single item
-  const handleToggleSelect = (index: number) => {
-    setItems(prev => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], selected: !updated[index].selected };
-      return updated;
-    });
+  // Toggle selection for single item by stable article ID
+  const handleToggleSelect = (articleId: string) => {
+    setItems(prev => prev.map(item => (
+      item.article.id === articleId ? { ...item, selected: !item.selected } : item
+    )));
   };
 
   // Toggle all filtered
@@ -785,7 +783,7 @@ export default function CategorySmartAnalyzer({
                     No se encontraron notas en esta vista.
                   </div>
                 ) : (
-                  filteredItems.map((item, idx) => {
+                  filteredItems.map((item) => {
                     return (
                       <div
                         key={item.article.id}
@@ -798,7 +796,7 @@ export default function CategorySmartAnalyzer({
                           <input
                             type="checkbox"
                             checked={item.selected}
-                            onChange={() => handleToggleSelect(idx)}
+                            onChange={() => handleToggleSelect(item.article.id)}
                             className="mt-1 h-4 w-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
                           />
                           <div className="space-y-1 min-w-0">

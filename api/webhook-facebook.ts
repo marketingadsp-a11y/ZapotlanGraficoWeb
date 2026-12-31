@@ -58,8 +58,37 @@ export default async function handler(req: any, res: any) {
     }
 
     let createdCount = 0;
+    const queryUrl = `https://firestore.googleapis.com/v1/projects/zapotlan-grafico-web/databases/(default)/documents:runQuery`;
     for (const item of incomingItems) {
-      const postId = item.id;
+      const postId = String(item.id || '');
+      if (!postId) continue;
+
+      // Prevent duplicate posts on webhook retries
+      try {
+        const dupRes = await axios.post(
+          queryUrl,
+          {
+            structuredQuery: {
+              from: [{ collectionId: 'articles' }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'facebookPostId' },
+                  op: 'EQUAL',
+                  value: { stringValue: postId }
+                }
+              },
+              limit: 1
+            }
+          },
+          { timeout: 4000 }
+        );
+        if (Array.isArray(dupRes.data) && dupRes.data[0]?.document) {
+          continue;
+        }
+      } catch (dupErr: any) {
+        console.warn("Could not check duplicate facebookPostId:", dupErr.message);
+      }
+
       let rawText = (item.message || '').trim();
       let title = item.title;
       if (!title || title.length < 5) {
@@ -91,6 +120,9 @@ export default async function handler(req: any, res: any) {
 [Ver publicación original en Facebook](${permalink})`;
 
       const url = `https://firestore.googleapis.com/v1/projects/zapotlan-grafico-web/databases/(default)/documents/articles`;
+      const parsedDate = item.published ? Date.parse(String(item.published)) : NaN;
+      const createdAtIso = !isNaN(parsedDate) ? new Date(parsedDate).toISOString() : new Date().toISOString();
+
       const fields: any = {
         title: { stringValue: title },
         summary: { stringValue: summary },
@@ -99,7 +131,7 @@ export default async function handler(req: any, res: any) {
         subcategories: { arrayValue: { values: [{ stringValue: 'Publicaciones' }] } },
         tags: { arrayValue: { values: [{ stringValue: 'Facebook' }, { stringValue: 'Zapotlán Gráfico' }] } },
         author: { stringValue: 'Facebook - Zapotlán Gráfico' },
-        createdAt: { timestampValue: item.published ? new Date(item.published).toISOString() : new Date().toISOString() },
+        createdAt: { timestampValue: createdAtIso },
         views: { integerValue: '0' },
         interactions: { integerValue: '0' },
         slug: { stringValue: slug },

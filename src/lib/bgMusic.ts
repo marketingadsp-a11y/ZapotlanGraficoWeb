@@ -102,7 +102,8 @@ class BackgroundMusicManager {
     }
 
     this.currentUrl = streamUrl;
-    if (this.audio.src !== streamUrl) {
+    const resolvedStreamUrl = new URL(streamUrl, window.location.href).href;
+    if (this.audio.src !== resolvedStreamUrl) {
       this.audio.src = streamUrl;
       this.audio.load();
     }

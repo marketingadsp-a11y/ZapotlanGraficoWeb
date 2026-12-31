@@ -153,28 +153,35 @@ export default function ArticleEditor() {
        // Check for imported data
        const importedData = localStorage.getItem('fb_import_data');
        if (importedData) {
-         const data = JSON.parse(importedData);
-         setFormData(prev => ({
-           ...prev,
-           title: data.title || '',
-           summary: data.summary || '',
-           content: data.content || '',
-           categories: data.categories || ['General'],
-           subcategories: data.subcategories || [],
-           tags: data.tags || [],
-           imageUrl: data.imageUrl || '',
-           videoUrl: data.videoUrl || '',
-           videoAspectRatio: data.videoAspectRatio || 'horizontal',
-           slug: generateSlug(data.title || '')
-         }));
-         localStorage.removeItem('fb_import_data');
-         toast.info('Datos importados de Facebook cargados');
+         try {
+           const data = JSON.parse(importedData);
+           setFormData(prev => ({
+             ...prev,
+             title: data.title || '',
+             summary: data.summary || '',
+             content: data.content || '',
+             categories: data.categories || ['General'],
+             subcategories: data.subcategories || [],
+             tags: data.tags || [],
+             imageUrl: data.imageUrl || '',
+             videoUrl: data.videoUrl || '',
+             videoAspectRatio: data.videoAspectRatio || 'horizontal',
+             slug: generateSlug(data.title || '')
+           }));
+           toast.info('Datos importados de Facebook cargados');
+         } catch (parseErr) {
+           console.warn('Invalid fb_import_data in localStorage:', parseErr);
+         } finally {
+           localStorage.removeItem('fb_import_data');
+         }
        }
     }
   }, [id]);
 
   const generateSlug = (title: string) => {
     return title
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
       .trim()
       .replace(/[^\w\s-]/g, '')
@@ -187,18 +194,24 @@ export default function ArticleEditor() {
     setFormData(prev => ({
       ...prev,
       title,
-      slug: generateSlug(title)
+      // Keep existing slug stable when editing a published article so shared URLs/SEO never break.
+      ...(id ? {} : { slug: generateSlug(title) })
     }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.title?.trim() || !formData.content?.trim()) {
+      toast.error('El título y el contenido son obligatorios.');
+      return;
+    }
     setLoading(true);
 
     try {
       if (id) {
+        const { views: _views, interactions: _interactions, id: _id, ...editableFields } = formData as Partial<Article>;
         await updateDoc(doc(db, 'articles', id), {
-          ...formData,
+          ...editableFields,
           updatedAt: Timestamp.now()
         });
         toast.success('Nota actualizada');
@@ -664,7 +677,7 @@ export default function ArticleEditor() {
                     <Textarea 
                       value={formData.ogDescription || ''} 
                       onChange={(e) => setFormData(prev => ({ ...prev, ogDescription: e.target.value }))}
-                      className="min-h-[80px] rounded-xl border-slate-100 bg-slate-55 text-xs font-medium resize-none p-3"
+                      className="min-h-[80px] rounded-xl border-slate-100 bg-slate-50 text-xs font-medium resize-none p-3"
                       placeholder="Descripción al compartir. Vacío = Meta Descripción o Resumen."
                     />
                   </div>

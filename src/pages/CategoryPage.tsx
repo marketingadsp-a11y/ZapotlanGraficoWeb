@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link, Navigate } from 'react-router-dom';
-import { collection, query, where, orderBy, onSnapshot, getDocs } from 'firebase/firestore';
+import { collection, query, where, orderBy, limit, onSnapshot, getDocs } from 'firebase/firestore';
 import { db } from '@/firebase';
 import { Article, Category } from '@/types';
 import PublicLayout from '@/components/Layout';
@@ -13,7 +13,6 @@ import { getSafeImageUrl, cn } from '@/lib/utils';
 import { Play, Calendar, User, ChevronRight, Youtube, Video, X, ExternalLink, Loader2, Sparkles, Newspaper, Facebook } from 'lucide-react';
 import { useSettings } from '@/lib/SettingsContext';
 import { dataCache } from '@/lib/dataCache';
-import { syncYouTubeVideosToArticles } from '@/lib/youtubeSync';
 import Secciones from '@/components/Secciones';
 import PromoAd from '@/components/PromoAd';
 
@@ -22,14 +21,17 @@ export default function CategoryPage() {
   const { category: rawCategory } = useParams();
   const category = rawCategory ? decodeURIComponent(rawCategory) : '';
 
-  // Intercept special sections to guarantee seamless direct routing
+  // Special section redirects are evaluated after all hooks so React hook order stays stable across route transitions.
   const normalizedCategory = (category || '').trim().toLowerCase().replace(/[\s\-_]/g, '');
-  if (normalizedCategory === 'losanfitriones' || normalizedCategory === 'revista' || normalizedCategory === 'periodico' || normalizedCategory === 'periodicos') {
-    return <Navigate to="/losanfitriones" replace />;
-  }
-  if (normalizedCategory === 'noticias') {
-    return <Navigate to="/noticias" replace />;
-  }
+  const redirectTarget =
+    normalizedCategory === 'losanfitriones' ||
+    normalizedCategory === 'revista' ||
+    normalizedCategory === 'periodico' ||
+    normalizedCategory === 'periodicos'
+      ? '/losanfitriones'
+      : normalizedCategory === 'noticias'
+        ? '/noticias'
+        : null;
 
   const isArticleInCategory = (art: Article, targetCat: string) => {
     if (!targetCat) return false;
@@ -147,7 +149,8 @@ export default function CategoryPage() {
     
     const q = query(
       collection(db, 'articles'),
-      orderBy('createdAt', 'desc')
+      orderBy('createdAt', 'desc'),
+      limit(60)
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -209,11 +212,6 @@ export default function CategoryPage() {
           throw new Error(data.error);
         }
         setYtVideos(data.videos || []);
-
-        // Trigger automatic sync to articles if enabled
-        if (data.videos && data.videos.length > 0 && settings.autoSyncYouTube !== false && settings.youtubeUrl) {
-          syncYouTubeVideosToArticles(settings.youtubeUrl).catch(() => {});
-        }
       } catch (err: any) {
         console.error("Error loading YouTube channel videos:", err);
         setYtError(err.message || "No se pudieron conectar los videos de YouTube.");
@@ -253,6 +251,10 @@ export default function CategoryPage() {
     (currentPage - 1) * itemsPerPage,
     currentPage * itemsPerPage
   );
+
+  if (redirectTarget) {
+    return <Navigate to={redirectTarget} replace />;
+  }
 
   return (
     <PublicLayout>

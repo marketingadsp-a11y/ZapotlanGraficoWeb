@@ -15,7 +15,7 @@ export default function FacebookAutoSync() {
 
     const performSync = async () => {
       try {
-        const result = await syncFacebookPostsToArticles(facebookUrl, false);
+        const result = await syncFacebookPostsToArticles(facebookUrl, false, settings.facebookPageAccessToken);
         if (result.success && result.addedCount > 0) {
           toast.success(
             `Se ${result.addedCount === 1 ? 'sincronizó 1 nueva publicación' : `sincronizaron ${result.addedCount} nuevas publicaciones`} de Facebook`,

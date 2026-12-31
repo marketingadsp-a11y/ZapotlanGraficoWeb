@@ -1,4 +1,4 @@
-import { collection, getDocs, addDoc, Timestamp, query, orderBy, limit } from "firebase/firestore";
+import { collection, getDocs, addDoc, Timestamp, query, where } from "firebase/firestore";
 import { db } from "@/firebase";
 import { Article } from "@/types";
 import { dataCache } from "./dataCache";
@@ -100,23 +100,23 @@ export async function syncFacebookPostsToArticles(
       };
     }
 
-    // 2. Fetch existing Facebook articles to prevent duplicate insertions
-    const existingSnap = await getDocs(
-      query(collection(db, 'articles'), orderBy('createdAt', 'desc'), limit(50))
-    );
-
+    // 2. Query Firestore EXACTLY for candidate facebookPostIds (chunks of 30)
+    // so older posts are never re-imported even after 50+ newer articles exist.
     const existingPostIds = new Set<string>();
-    const existingSlugs = new Set<string>();
-
-    existingSnap.docs.forEach((d) => {
-      const art = d.data() as Article;
-      if (art.facebookPostId) existingPostIds.add(art.facebookPostId);
-      if (art.slug) existingSlugs.add(art.slug.toLowerCase());
-    });
+    const candidateIds = Array.from(new Set(posts.map((p) => p.id).filter(Boolean)));
+    for (let i = 0; i < candidateIds.length; i += 30) {
+      const chunk = candidateIds.slice(i, i + 30);
+      const existingSnap = await getDocs(
+        query(collection(db, 'articles'), where('facebookPostId', 'in', chunk))
+      );
+      existingSnap.docs.forEach((d) => {
+        const art = d.data() as Article;
+        if (art.facebookPostId) existingPostIds.add(art.facebookPostId);
+      });
+    }
 
     dataCache.articles.forEach((art) => {
       if (art.facebookPostId) existingPostIds.add(art.facebookPostId);
-      if (art.slug) existingSlugs.add(art.slug.toLowerCase());
     });
 
     let addedCount = 0;

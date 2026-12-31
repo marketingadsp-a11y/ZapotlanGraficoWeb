@@ -195,7 +195,7 @@ export default function Settings() {
     e.preventDefault();
     setSaving(true);
     try {
-      await setDoc(doc(db, 'config', 'site'), settings);
+      await setDoc(doc(db, 'config', 'site'), settings, { merge: true });
       toast.success('Ajustes guardados correctamente');
     } catch (error) {
       toast.error('Error al guardar los ajustes');
@@ -872,7 +872,7 @@ export default function Settings() {
                           Auto-sincronizar publicaciones en sección "Facebook"
                         </p>
                         <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                          Cada publicación de Facebook se crea como artículo y se publica **exclusivamente** en la sección Facebook sin mezclarse con las noticias generales.
+                          Cada publicación de Facebook se crea como artículo y se publica <strong>exclusivamente</strong> en la sección Facebook sin mezclarse con las noticias generales.
                         </p>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
@@ -977,7 +977,7 @@ export default function Settings() {
                           Auto-publicar videos de YouTube como artículos
                         </p>
                         <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                          Al activarlo, cada nuevo video o transmisión en vivo de YouTube se publica automáticamente como artículo en **Noticias**, con reproductor y notas.
+                          Al activarlo, cada nuevo video o transmisión en vivo de YouTube se publica automáticamente como artículo en <strong>Noticias</strong>, con reproductor y notas.
                         </p>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">

@@ -161,10 +161,9 @@ function normalizePhone(raw?: string): string {
 }
 
 function safeCompare(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 }
 
 function extractRequestSecret(req: any): string {
@@ -193,7 +192,10 @@ function extractRequestSecret(req: any): string {
 
 function verifyWebhookSecret(req: any): boolean {
   const expected = (process.env.WHAPI_WEBHOOK_SECRET || "").trim();
-  if (!expected) return true;
+  if (!expected) {
+    console.error("[Whapi] WHAPI_WEBHOOK_SECRET is not configured — failing closed.");
+    return false;
+  }
   const received = extractRequestSecret(req);
   if (!received) return false;
   return safeCompare(received, expected);

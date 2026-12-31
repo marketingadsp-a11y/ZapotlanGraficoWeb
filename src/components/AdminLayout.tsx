@@ -171,14 +171,16 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       </div>
 
       {/* Mobile Navigation Bar (Bottom) - Modern Floating Style */}
-      <div className="lg:hidden fixed bottom-6 left-6 right-6 z-50">
-        <nav className="flex h-16 items-center justify-around rounded-[2rem] bg-slate-900/90 backdrop-blur-xl border border-white/10 px-2 shadow-2xl shadow-slate-400/20">
-          {menuItems.slice(0, 8).map((item) => (
+      <div className="lg:hidden fixed bottom-6 left-4 right-4 z-50">
+        <nav className="flex h-16 items-center gap-1 overflow-x-auto rounded-[2rem] bg-slate-900/90 backdrop-blur-xl border border-white/10 px-3 shadow-2xl shadow-slate-400/20 no-scrollbar">
+          {menuItems.map((item) => (
             <Link
               key={item.path}
               to={item.path}
+              aria-label={item.label}
+              title={item.label}
               className={cn(
-                "flex flex-col items-center gap-1 rounded-2xl px-4 py-2 transition-all duration-300",
+                "flex shrink-0 flex-col items-center gap-1 rounded-2xl px-3.5 py-2 transition-all duration-300",
                 location.pathname === item.path 
                   ? "text-brand-blue scale-110" 
                   : "text-slate-500 hover:text-slate-300"
@@ -190,25 +192,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               )}
             </Link>
           ))}
-          <Link
-            to="/admin/ajustes"
-            className={cn(
-              "flex flex-col items-center gap-1 rounded-2xl px-4 py-2 transition-all duration-300",
-              location.pathname === '/admin/ajustes' 
-                ? "text-brand-blue scale-110" 
-                : "text-slate-500 hover:text-slate-300"
-            )}
-          >
-            <SettingsIcon className="h-5 w-5" />
-            {location.pathname === '/admin/ajustes' && (
-              <motion.div layoutId="mobile-nav-dot" className="h-1 w-1 rounded-full bg-brand-blue" />
-            )}
-          </Link>
         </nav>
       </div>
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col min-w-0">
+      <main className="flex-1 flex flex-col min-w-0 pt-20 lg:pt-0">
         {/* Desktop Top Header */}
         <header className="hidden lg:flex h-24 items-center justify-between bg-white/50 backdrop-blur-sm px-12 border-b border-slate-200/50">
           <div className="flex items-center gap-4">

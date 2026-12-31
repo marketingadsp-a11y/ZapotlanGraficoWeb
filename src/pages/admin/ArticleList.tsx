@@ -126,7 +126,7 @@ export default function ArticleList() {
     setImportingFbPost(true);
     const toastId = toast.loading('Extrayendo publicación de Facebook con IA...');
     try {
-      const res = await fetch('/api/scrape-facebook-post', {
+      const res = await fetch('/api/import-fb', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: fbPostUrl.trim() })

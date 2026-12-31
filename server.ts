@@ -39,6 +39,11 @@ async function startServer() {
         ? base64Data.split(';base64,').pop()! 
         : base64Data;
       const buffer = Buffer.from(cleanBase64, 'base64');
+      const safeExt = path.extname(filename || 'audio.mp3').toLowerCase();
+      const allowedAudioExts = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.aac', '.webm']);
+      if (!allowedAudioExts.has(safeExt)) {
+        return res.status(400).json({ error: "Unsupported audio file extension" });
+      }
       const safeName = `${Date.now()}-${(filename || 'audio.mp3').replace(/[^a-zA-Z0-9.-]/g, '_')}`;
       const filePath = path.join(audioUploadsDir, safeName);
       fs.writeFileSync(filePath, buffer);
@@ -59,11 +64,11 @@ async function startServer() {
       if (match && match[1]) driveId = match[1];
     }
 
-    if (!driveId) {
-      return res.status(400).json({ error: "Missing driveId" });
+    if (!driveId || !/^[a-zA-Z0-9_-]{10,120}$/.test(driveId)) {
+      return res.status(400).json({ error: "Missing or invalid driveId" });
     }
 
-    const targetUrl = `https://drive.usercontent.google.com/download?id=${driveId}&export=download`;
+    const targetUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download`;
     try {
       const headers: Record<string, string> = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -595,19 +600,39 @@ async function startServer() {
       return null;
     };
 
+    // Escape HTML to prevent XSS in SSR meta injection
+    const escapeHtmlServer = (str: string): string =>
+      String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    const safeHttpUrl = (raw: string): string => {
+      try {
+        const parsed = new URL(raw);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? raw : '';
+      } catch {
+        return '';
+      }
+    };
+
     // Helper to inject meta tags into index.html
     const injectMetaTags = (html: string, article: any) => {
       if (!article) return html;
 
-      const title = article.title || "Zapotlán Gráfico";
-      const desc = (article.metaDescription || article.summary || "Noticias y novedades de Zapotlán.").replace(/"/g, '&quot;');
-      const ogTitle = (article.ogTitle || article.title || title).replace(/"/g, '&quot;');
-      const ogDesc = (article.ogDescription || desc).replace(/"/g, '&quot;');
-      const ogImage = article.ogImage || article.imageUrl || "";
+      const title = escapeHtmlServer(article.title || "Zapotlán Gráfico");
+      const rawDesc = article.metaDescription || article.summary || "Noticias y novedades de Zapotlán.";
+      const desc = escapeHtmlServer(rawDesc);
+      const ogTitle = escapeHtmlServer(article.ogTitle || article.title || "Zapotlán Gráfico");
+      const ogDesc = escapeHtmlServer(article.ogDescription || rawDesc);
+      const ogImage = escapeHtmlServer(safeHttpUrl(article.ogImage || article.imageUrl || ""));
 
       const tags = `
   <title>${title} | Zapotlán Gráfico</title>
   <meta name="description" content="${desc}" />
+  <meta property="og:site_name" content="Zapotlán Gráfico" />
   <meta property="og:title" content="${ogTitle}" />
   <meta property="og:description" content="${ogDesc}" />
   <meta property="og:image" content="${ogImage}" />
@@ -623,7 +648,7 @@ async function startServer() {
       output = output.replace(/<meta\s+name=["']description["'][^>]*>/gi, '');
       output = output.replace(/<meta\s+property=["']og:[^"']+["'][^>]*>/gi, '');
       output = output.replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>/gi, '');
-      output = output.replace("</head>", `${tags}</head>`);
+      output = output.replace("</head>", () => `${tags}</head>`);
       return output;
     };
 
@@ -706,10 +731,11 @@ async function startServer() {
     const injectMagazineMetaTags = (html: string, mag: any, reqUrl: string) => {
       if (!mag) return html;
 
-      const title = (mag.title || "Periódico Digital").replace(/"/g, '&quot;');
-      const desc = (mag.description || "Lee la edición digital interactiva del periódico de Zapotlán Gráfico.").replace(/"/g, '&quot;');
-      const cover = mag.coverUrl || "https://zapotlangrafico.com/logo.png";
-      const fullUrl = `https://zapotlangrafico.com${reqUrl}`;
+      const title = escapeHtmlServer(mag.title || "Periódico Digital");
+      const desc = escapeHtmlServer(mag.description || "Lee la edición digital interactiva del periódico de Zapotlán Gráfico.");
+      const fallbackLogo = "https://assets.zyrosite.com/cdn-cgi/image/format=auto,w=375,fit=crop,q=95/Yan07pbyryUOG3wG/logo_x400-1-A1azebqb0OtDb6Gz.png";
+      const cover = escapeHtmlServer(safeHttpUrl(mag.coverUrl || "") || fallbackLogo);
+      const fullUrl = escapeHtmlServer(`https://www.zapotlangrafico.com${reqUrl}`);
 
       const tags = `
   <title>${title} | Periódico Zapotlán Gráfico</title>
@@ -733,7 +759,7 @@ async function startServer() {
       output = output.replace(/<meta\s+name=["']description["'][^>]*>/gi, '');
       output = output.replace(/<meta\s+property=["']og:[^"']+["'][^>]*>/gi, '');
       output = output.replace(/<meta\s+name=["']twitter:[^"']+["'][^>]*>/gi, '');
-      output = output.replace("</head>", `${tags}</head>`);
+      output = output.replace("</head>", () => `${tags}</head>`);
       return output;
     };
 

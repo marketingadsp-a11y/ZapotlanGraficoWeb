@@ -9,11 +9,23 @@ function escapeHtml(str: string): string {
 
 const DEFAULT_LOGO = "https://assets.zyrosite.com/cdn-cgi/image/format=auto,w=375,fit=crop,q=95/Yan07pbyryUOG3wG/logo_x400-1-A1azebqb0OtDb6Gz.png";
 
+const ALLOWED_SECTIONS = new Set(['revista', 'periodico', 'losanfitriones']);
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(req: any, res: any) {
   try {
     const { slugOrId, catalogPath } = req.query;
     const target = String(slugOrId || '').trim();
-    const section = String(catalogPath || 'losanfitriones').replace(/^\/+/, '').replace(/\/+$/, '');
+    const rawSection = String(catalogPath || 'losanfitriones').replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
+    const section = ALLOWED_SECTIONS.has(rawSection) ? rawSection : 'losanfitriones';
     const sectionName = section === 'losanfitriones' 
       ? 'Los Anfitriones' 
       : section === 'revista' 
@@ -87,8 +99,9 @@ export default async function handler(req: any, res: any) {
 
     const safeTitle = escapeHtml(title);
     const safeDesc = escapeHtml(description);
-    const safeCover = escapeHtml(coverUrl);
+    const safeCover = escapeHtml(isSafeHttpUrl(coverUrl) ? coverUrl : DEFAULT_LOGO);
     const canonicalUrl = `https://www.zapotlangrafico.com/${section}/${encodeURIComponent(canonicalSlug)}`;
+    const safeCanonicalAttr = escapeHtml(canonicalUrl);
 
     const html = `<!doctype html>
 <html lang="es">
@@ -97,33 +110,27 @@ export default async function handler(req: any, res: any) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${safeTitle} | ${sectionName}</title>
   <meta name="description" content="${safeDesc}" />
+  <link rel="canonical" href="${safeCanonicalAttr}" />
   <meta property="og:site_name" content="Zapotlán Gráfico" />
   <meta property="og:title" content="${safeTitle} | ${sectionName}" />
   <meta property="og:description" content="${safeDesc}" />
   <meta property="og:image" content="${safeCover}" />
   <meta property="og:image:secure_url" content="${safeCover}" />
-  <meta property="og:image:type" content="image/jpeg" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="Portada de ${safeTitle}" />
-  <meta property="og:url" content="${canonicalUrl}" />
+  <meta property="og:url" content="${safeCanonicalAttr}" />
   <meta property="og:type" content="article" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${safeTitle} | ${sectionName}" />
   <meta name="twitter:description" content="${safeDesc}" />
   <meta name="twitter:image" content="${safeCover}" />
-  <meta http-equiv="refresh" content="0; url=${canonicalUrl}" />
 </head>
 <body style="font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #0b0f19; color: #fff;">
   <div style="text-align: center; padding: 20px;">
     <img src="${safeCover}" alt="${safeTitle}" style="max-width: 280px; border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); margin-bottom: 20px;" />
     <h1 style="font-size: 20px; margin: 0 0 10px 0;">${safeTitle}</h1>
     <p style="font-size: 14px; color: #94a3b8; max-width: 400px; margin: 0 auto 20px auto;">${safeDesc}</p>
-    <a href="${canonicalUrl}" style="display: inline-block; background: #00AEEF; color: #fff; padding: 10px 24px; border-radius: 9999px; text-decoration: none; font-weight: bold; font-size: 14px;">Abrir Edición</a>
+    <a href="${safeCanonicalAttr}" style="display: inline-block; background: #00AEEF; color: #fff; padding: 10px 24px; border-radius: 9999px; text-decoration: none; font-weight: bold; font-size: 14px;">Abrir Edición</a>
   </div>
-  <script>
-    window.location.replace("${canonicalUrl}");
-  </script>
 </body>
 </html>`;
 

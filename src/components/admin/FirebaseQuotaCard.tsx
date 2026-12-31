@@ -266,9 +266,11 @@ export default function FirebaseQuotaCard() {
               {data?.error ||
                 'El estado operativo en vivo sí se está comprobando sin consumir cuota de usuarios. Para ver las barras exactas de lecturas, escrituras y eliminaciones del día, agrega la variable FIREBASE_SERVICE_ACCOUNT_JSON en Vercel (una Service Account de Google Cloud con el rol Monitoring Viewer).'}
             </p>
-            <p className="text-[10px] font-mono text-amber-900/80">
-              Vercel → Settings → Environment Variables → FIREBASE_SERVICE_ACCOUNT_JSON (Secret) → Redeploy
-            </p>
+            {!data?.configured && (
+              <p className="text-[10px] font-mono text-amber-900/80">
+                Vercel → Settings → Environment Variables → FIREBASE_SERVICE_ACCOUNT_JSON (Secret) → Redeploy
+              </p>
+            )}
           </div>
         )}
       </CardContent>
