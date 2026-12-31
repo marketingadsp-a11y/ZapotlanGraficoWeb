@@ -1,14 +1,15 @@
 import React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Menu, Search, Facebook, Twitter, Instagram, Newspaper, X, ChevronRight, Bell, Globe, Youtube, Video, ExternalLink } from 'lucide-react';
+import { Menu, Search, Facebook, Twitter, Instagram, Newspaper, X, ChevronRight, Bell, Globe, Youtube, Video, ExternalLink, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { useSettings } from '@/lib/SettingsContext';
 import { cn } from '@/lib/utils';
-import { motion, AnimatePresence, useScroll, useTransform } from 'motion/react';
-import { DEFAULT_NAV_MENU } from '@/lib/constants';
+import { motion, AnimatePresence, useScroll, useTransform, useReducedMotion } from 'motion/react';
+import { DEFAULT_NAV_MENU, DEFAULT_VITALFIT_LOGO_URL, CATEGORY_ICON_MAP, resolveCategoryIcon } from '@/lib/constants';
+import { EASE_DRAWER, SPRING_LAYOUT, SPRING_PRESS } from '@/lib/ease';
 import { NavMenuItem } from '@/types';
 
 export default function PublicLayout({ children }: { children: React.ReactNode }) {
@@ -16,8 +17,10 @@ export default function PublicLayout({ children }: { children: React.ReactNode }
   const location = useLocation();
   const navigate = useNavigate();
   const [isScrolled, setIsScrolled] = React.useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [isSearchExpanded, setIsSearchExpanded] = React.useState(false);
   const [headerSearchQuery, setHeaderSearchQuery] = React.useState('');
+  const reduceMotion = useReducedMotion();
   const { scrollY } = useScroll();
   
   const headerHeight = useTransform(scrollY, [0, 50], [80, 64]);
@@ -43,8 +46,20 @@ export default function PublicLayout({ children }: { children: React.ReactNode }
   }, [settings.navigationMenu]);
 
   const displayCategories = React.useMemo(() => {
+    const filterValid = (name: string) => {
+      const clean = name.trim();
+      const compact = clean.toLowerCase().replace(/[\s\-_]/g, '');
+      return (
+        clean.length >= 2 &&
+        clean.length <= 32 &&
+        !clean.startsWith('#') &&
+        !clean.includes('/') &&
+        !clean.includes('?') &&
+        compact !== 'vitalfit' // Featured prominently in its own spotlight card above
+      );
+    };
     if (dbCategories && dbCategories.length > 0) {
-      return dbCategories.slice(0, 8).map(c => c.name);
+      return dbCategories.map((c) => (c.name || '').trim()).filter(filterValid).slice(0, 8);
     }
     return ['Local', 'General', 'Deportes', 'Cultura', 'Policiaca'];
   }, [dbCategories]);
@@ -155,146 +170,369 @@ export default function PublicLayout({ children }: { children: React.ReactNode }
               isScrolled ? "h-[64px] lg:h-[60px]" : "h-[76px] lg:h-[62px]"
             )}
           >
-            {/* Mobile Menu Trigger */}
+            {/* Mobile Menu Trigger & Redesigned Editorial Drawer */}
             <div className="lg:hidden flex items-center justify-start">
-              <Sheet>
+              <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
                 <SheetTrigger
                   render={
                     <Button
                       variant="ghost"
                       size="icon"
                       aria-label="Abrir menú"
-                      className="h-10 w-10 rounded-xl bg-slate-50 border border-slate-200/70 hover:bg-slate-100 transition-colors"
+                      className="h-10 w-10 rounded-md bg-slate-50 border border-slate-200 hover:bg-slate-100 transition-colors"
                     >
-                      <Menu className="h-5 w-5 text-slate-700" />
+                      <Menu className="h-5 w-5 text-slate-800" />
                     </Button>
                   }
                 />
-                <SheetContent side="left" className="w-[320px] p-0 border-none bg-white">
+                <SheetContent side="left" className="w-[300px] sm:w-[320px] p-0 border-r border-slate-200 bg-white">
                   <div className="flex flex-col h-full">
-                    <div className="p-7 border-b border-slate-100 bg-white">
-                      {settings.logoUrl ? (
-                        <img src={settings.logoUrl} alt="Logo" className="h-12 w-auto max-w-[220px] object-contain" />
-                      ) : (
-                        <span className="text-xl font-black tracking-tighter text-brand-blue">ZAPOTLÁN <span className="text-brand-red">GRÁFICO</span></span>
-                      )}
-                    </div>
-                    <nav className="flex-1 p-6 space-y-1 overflow-y-auto">
-                      {mainNav.map((item) => {
-                        const isExternal = item.openInNewTab || item.path.startsWith('http://') || item.path.startsWith('https://');
-                        const isSelected = !isExternal && (location.pathname === item.path || (item.path !== '/' && location.pathname.startsWith(item.path)));
+                    {/* Drawer Brand Header — centered logo */}
+                    <motion.div
+                      key={mobileMenuOpen ? 'hdr-open' : 'hdr-closed'}
+                      initial={reduceMotion ? false : { opacity: 0, y: -8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.26, ease: EASE_DRAWER }}
+                      className="flex flex-col items-center text-center px-5 pt-6 pb-4 bg-white"
+                    >
+                      <Link
+                        to="/"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="inline-flex items-center justify-center"
+                      >
+                        {settings.logoUrl ? (
+                          <img
+                            src={settings.logoUrl}
+                            alt={settings.siteName}
+                            className="h-12 w-auto max-w-[220px] object-contain"
+                          />
+                        ) : (
+                          <span className="text-xl font-black tracking-tighter leading-none">
+                            <span className="text-brand-blue">ZAPOTLÁN</span>
+                            <span className="text-brand-red">GRÁFICO</span>
+                          </span>
+                        )}
+                      </Link>
+                      <p className="mt-2 flex items-center justify-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        <Globe className="h-3 w-3 text-[#00AEEF] shrink-0" />
+                        <span className="truncate">
+                          Ciudad Guzmán · {format(new Date(), "d MMM yyyy", { locale: es })}
+                        </span>
+                      </p>
+                    </motion.div>
 
-                        if (isExternal) {
-                          return (
-                            <a
-                              key={item.id || item.path}
-                              href={item.path}
-                              target={item.openInNewTab ? "_blank" : undefined}
-                              rel={item.openInNewTab ? "noopener noreferrer" : undefined}
-                              className="flex items-center justify-between rounded-2xl p-4 text-base font-bold transition-all text-slate-600 hover:bg-slate-50 group"
-                            >
-                              <span className="flex items-center gap-2">
-                                {item.label}
-                                {item.badge && (
-                                  <span className="text-[9px] px-2 py-0.5 rounded-full bg-brand-red text-white uppercase font-black">
-                                    {item.badge}
-                                  </span>
-                                )}
-                              </span>
-                              <ExternalLink className="h-4 w-4 opacity-40 group-hover:opacity-100 transition-opacity" />
-                            </a>
+                    {/* Matching animated tricolor ribbon */}
+                    <div className="h-[4px] w-full shrink-0 animate-tricolor-ribbon" aria-hidden="true" />
+
+                    {/* Scrollable Drawer Body */}
+                    <nav className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+                      {/* Embedded Quick Search (16px avoids iOS Safari zoom) */}
+                      <motion.form
+                        key={mobileMenuOpen ? 'srch-open' : 'srch-closed'}
+                        initial={reduceMotion ? false : { opacity: 0, x: -10 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        transition={{ duration: 0.24, delay: 0.05, ease: EASE_DRAWER }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const q = headerSearchQuery.trim();
+                          if (q) {
+                            navigate(`/noticias?search=${encodeURIComponent(q)}`);
+                            setMobileMenuOpen(false);
+                          }
+                        }}
+                        className="relative"
+                      >
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                        <input
+                          type="search"
+                          value={headerSearchQuery}
+                          onChange={(e) => setHeaderSearchQuery(e.target.value)}
+                          placeholder="Buscar noticias..."
+                          aria-label="Buscar noticias"
+                          className="w-full h-10 rounded-md border border-slate-200 bg-slate-50 pl-9 pr-3 text-base font-medium text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#00AEEF] focus:outline-none"
+                        />
+                      </motion.form>
+
+                      {/* Primary Navigation — staggered slide-in from left */}
+                      <div className="space-y-1">
+                        <p className="px-2 pb-1 text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
+                          Menú
+                        </p>
+                        {mainNav.map((item, idx) => {
+                          const isExternal = item.openInNewTab || item.path.startsWith('http://') || item.path.startsWith('https://');
+                          const isSelected = !isExternal && (location.pathname === item.path || (item.path !== '/' && location.pathname.startsWith(item.path)));
+                          const NavIcon =
+                            item.icon === 'Globe'
+                              ? Globe
+                              : (item.icon && CATEGORY_ICON_MAP[item.icon]) || Newspaper;
+
+                          const rowClasses = cn(
+                            'group relative flex h-11 items-center justify-between gap-2.5 rounded-md px-3 text-[13px] font-bold tracking-tight transition-colors',
+                            isSelected
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
                           );
-                        }
 
-                        return (
-                          <Link
-                            key={item.id || item.path}
-                            to={item.path}
-                            className={cn(
-                              "flex items-center justify-between rounded-2xl p-4 text-base font-bold transition-all group",
-                              isSelected 
-                                ? "bg-brand-blue/5 text-brand-blue" 
-                                : "text-slate-600 hover:bg-slate-50"
-                            )}
-                          >
-                            <span className="flex items-center gap-2">
-                              {item.label}
-                              {item.badge && (
-                                <span className="text-[9px] px-2 py-0.5 rounded-full bg-brand-red text-white uppercase font-black">
-                                  {item.badge}
-                                </span>
+                          return (
+                            <motion.div
+                              key={`${item.id || item.path}-${mobileMenuOpen ? 'open' : 'closed'}`}
+                              initial={reduceMotion ? false : { opacity: 0, x: -16 }}
+                              animate={{ opacity: 1, x: 0 }}
+                              whileTap={reduceMotion ? undefined : { scale: 0.97 }}
+                              transition={{
+                                duration: 0.28,
+                                delay: 0.08 + Math.min(idx * 0.04, 0.24),
+                                ease: EASE_DRAWER,
+                              }}
+                            >
+                              {isExternal ? (
+                                <a
+                                  href={item.path}
+                                  target={item.openInNewTab ? "_blank" : undefined}
+                                  rel={item.openInNewTab ? "noopener noreferrer" : undefined}
+                                  onClick={() => setMobileMenuOpen(false)}
+                                  className={rowClasses}
+                                >
+                                  <span className="flex items-center gap-2.5 min-w-0">
+                                    <NavIcon className="h-4 w-4 shrink-0 text-slate-500" />
+                                    <span className="truncate">{item.label}</span>
+                                    {item.badge && (
+                                      <span className="rounded-sm bg-[#ED1C24] px-1.5 py-0.5 text-[8px] font-black uppercase text-white">
+                                        {item.badge}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                </a>
+                              ) : (
+                                <Link
+                                  to={item.path}
+                                  onClick={() => setMobileMenuOpen(false)}
+                                  className={rowClasses}
+                                >
+                                  {isSelected && (
+                                    <motion.span
+                                      layoutId="mobile-nav-indicator"
+                                      transition={reduceMotion ? { duration: 0 } : SPRING_LAYOUT}
+                                      className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-[#00AEEF]"
+                                    />
+                                  )}
+                                  <span className="flex items-center gap-2.5 min-w-0">
+                                    <NavIcon
+                                      className={cn(
+                                        'h-4 w-4 shrink-0',
+                                        isSelected ? 'text-[#FFF200]' : 'text-slate-500 group-hover:text-slate-900'
+                                      )}
+                                    />
+                                    <span className="truncate">{item.label}</span>
+                                    {item.badge && (
+                                      <span className="rounded-sm bg-[#ED1C24] px-1.5 py-0.5 text-[8px] font-black uppercase text-white">
+                                        {item.badge}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <ChevronRight
+                                    className={cn(
+                                      'h-4 w-4 shrink-0 transition-transform group-hover:translate-x-0.5',
+                                      isSelected ? 'text-slate-300' : 'text-slate-300'
+                                    )}
+                                  />
+                                </Link>
                               )}
-                            </span>
-                            <ChevronRight className={cn(
-                              "h-4 w-4 transition-transform group-hover:translate-x-1",
-                              isSelected ? "opacity-100" : "opacity-20"
-                            )} />
-                          </Link>
-                        );
-                      })}
-                      <div className="pt-8 pb-4 px-4">
-                        <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 mb-4">Secciones</p>
-                        <div className="grid grid-cols-2 gap-2">
-                          {displayCategories.map((cat) => {
+                            </motion.div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Featured VitalFIT Spotlight Card */}
+                      <motion.div
+                        key={mobileMenuOpen ? 'vf-open' : 'vf-closed'}
+                        initial={reduceMotion ? false : { opacity: 0, y: 8, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        whileTap={reduceMotion ? undefined : { scale: 0.97 }}
+                        transition={{ duration: 0.28, delay: 0.16, ease: EASE_DRAWER }}
+                      >
+                        <Link
+                          to="/categoria/VITALfit"
+                          onClick={() => setMobileMenuOpen(false)}
+                          className="group block overflow-hidden rounded-lg border border-[#004C97]/30 bg-white hover:border-[#004C97] transition-colors"
+                        >
+                          <div className="flex h-[3px] w-full">
+                            <div className="flex-[2] bg-[#004C97]" />
+                            <div className="flex-1 bg-[#C8102E]" />
+                            <div className="flex-1 bg-[#F5C518]" />
+                          </div>
+                          <div className="flex items-center justify-center bg-white px-4 py-2.5">
+                            <img
+                              src={(settings.vitalfitLogoUrl && settings.vitalfitLogoUrl.trim()) || DEFAULT_VITALFIT_LOGO_URL}
+                              alt="VitalFIT con Vania Alfaro"
+                              referrerPolicy="no-referrer"
+                              className="h-14 w-auto max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between bg-[#062852] px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white">
+                            <span>Rutinas y entrenamiento</span>
+                            <ChevronRight className="h-3.5 w-3.5 text-[#F5C518] transition-transform group-hover:translate-x-0.5" />
+                          </div>
+                        </Link>
+                      </motion.div>
+
+                      {/* Flat Vector Sections Grid — subtle staggered pop-in */}
+                      <div className="space-y-2 border-t border-slate-100 pt-4">
+                        <p className="px-2 text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
+                          Secciones
+                        </p>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {displayCategories.map((cat, idx) => {
+                            const catDoc = dbCategories.find(
+                              (c) => (c.name || '').trim().toLowerCase() === cat.trim().toLowerCase()
+                            );
+                            const CatIcon = resolveCategoryIcon(cat, catDoc?.icon);
                             const clean = cat.trim().toLowerCase().replace(/[\s\-_]/g, '');
-                            const catPath = (clean === 'losanfitriones' || clean === 'revista' || clean === 'periodico')
+                            const catPath = catDoc?.customUrl?.trim()
+                              ? catDoc.customUrl.trim()
+                              : (clean === 'losanfitriones' || clean === 'revista' || clean === 'periodico' || clean === 'periodicos')
                               ? '/losanfitriones'
                               : clean === 'noticias'
                               ? '/noticias'
-                              : `/categoria/${cat}`;
+                              : `/categoria/${encodeURIComponent(cat)}`;
+                            const isCatActive =
+                              decodeURIComponent(location.pathname).toLowerCase() ===
+                              decodeURIComponent(catPath).toLowerCase();
 
                             return (
-                              <Link
-                                key={cat}
-                                to={catPath}
-                                className="px-4 py-3 rounded-xl bg-slate-50 text-xs font-bold text-slate-600 hover:bg-brand-blue/5 hover:text-brand-blue transition-all"
+                              <motion.div
+                                key={`${cat}-${mobileMenuOpen ? 'open' : 'closed'}`}
+                                initial={reduceMotion ? false : { opacity: 0, y: 8, scale: 0.95 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                whileTap={reduceMotion ? undefined : { scale: 0.94 }}
+                                transition={{
+                                  duration: 0.24,
+                                  delay: 0.16 + Math.min(idx * 0.03, 0.24),
+                                  ease: EASE_DRAWER,
+                                }}
                               >
-                                {cat}
-                              </Link>
+                                <Link
+                                  to={catPath}
+                                  onClick={() => setMobileMenuOpen(false)}
+                                  className={cn(
+                                    'flex items-center gap-2 rounded-md border px-2.5 py-2.5 text-[11px] font-bold leading-tight transition-colors min-w-0',
+                                    isCatActive
+                                      ? 'border-[#00AEEF] bg-[#00AEEF]/10 text-[#0284C7]'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:text-slate-950'
+                                  )}
+                                >
+                                  <CatIcon
+                                    className={cn(
+                                      'h-3.5 w-3.5 shrink-0 stroke-[2]',
+                                      clean === 'facebook'
+                                        ? 'text-[#1877F2]'
+                                        : clean === 'videos'
+                                        ? 'text-[#DC2626]'
+                                        : clean === 'policiaca'
+                                        ? 'text-[#ED1C24]'
+                                        : isCatActive
+                                        ? 'text-[#0284C7]'
+                                        : 'text-slate-500'
+                                    )}
+                                  />
+                                  <span className="truncate">{cat}</span>
+                                </Link>
+                              </motion.div>
                             );
                           })}
                         </div>
                       </div>
                     </nav>
-                    <div className="p-8 bg-slate-50 mt-auto">
-                      <div className="flex gap-4 justify-center">
+
+                    {/* Compact Footer: Social Links + Staff Access */}
+                    <motion.div
+                      key={mobileMenuOpen ? 'ftr-open' : 'ftr-closed'}
+                      initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.26, delay: 0.24, ease: EASE_DRAWER }}
+                      className="mt-auto border-t border-slate-200/80 bg-slate-50 px-4 py-3.5 space-y-3"
+                    >
+                      <div className="flex items-center justify-center gap-2">
                         {settings.facebookUrl && (
-                          <a href={settings.facebookUrl} target="_blank" rel="noopener noreferrer">
-                            <Button variant="ghost" size="icon" className="rounded-full bg-white shadow-sm text-[#1877F2] hover:bg-[#1877F2]/10 transition-colors">
-                              <Facebook className="h-5 w-5" />
-                            </Button>
-                          </a>
+                          <motion.a
+                            whileTap={reduceMotion ? undefined : { scale: 0.9 }}
+                            transition={SPRING_PRESS}
+                            href={settings.facebookUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Facebook"
+                            className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-[#1877F2] hover:border-[#1877F2] hover:bg-[#1877F2] hover:text-white transition-colors"
+                          >
+                            <Facebook className="h-4 w-4" />
+                          </motion.a>
                         )}
                         {settings.instagramUrl && (
-                          <a href={settings.instagramUrl} target="_blank" rel="noopener noreferrer">
-                            <Button variant="ghost" size="icon" className="rounded-full bg-white shadow-sm text-[#E1306C] hover:bg-[#E1306C]/10 transition-colors">
-                              <Instagram className="h-5 w-5" />
-                            </Button>
-                          </a>
+                          <motion.a
+                            whileTap={reduceMotion ? undefined : { scale: 0.9 }}
+                            transition={SPRING_PRESS}
+                            href={settings.instagramUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Instagram"
+                            className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-[#E1306C] hover:border-[#E1306C] hover:bg-[#E1306C] hover:text-white transition-colors"
+                          >
+                            <Instagram className="h-4 w-4" />
+                          </motion.a>
                         )}
                         {settings.twitterUrl && (
-                          <a href={settings.twitterUrl} target="_blank" rel="noopener noreferrer">
-                            <Button variant="ghost" size="icon" className="rounded-full bg-white shadow-sm text-[#1DA1F2] hover:bg-[#1DA1F2]/10 transition-colors">
-                              <Twitter className="h-5 w-5" />
-                            </Button>
-                          </a>
+                          <motion.a
+                            whileTap={reduceMotion ? undefined : { scale: 0.9 }}
+                            transition={SPRING_PRESS}
+                            href={settings.twitterUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Twitter / X"
+                            className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-[#1DA1F2] hover:border-[#1DA1F2] hover:bg-[#1DA1F2] hover:text-white transition-colors"
+                          >
+                            <Twitter className="h-4 w-4" />
+                          </motion.a>
                         )}
                         {settings.youtubeUrl && (
-                          <a href={settings.youtubeUrl} target="_blank" rel="noopener noreferrer">
-                            <Button variant="ghost" size="icon" className="rounded-full bg-white shadow-sm text-[#FF0000] hover:bg-[#FF0000]/10 transition-colors">
-                              <Youtube className="h-5 w-5" />
-                            </Button>
-                          </a>
+                          <motion.a
+                            whileTap={reduceMotion ? undefined : { scale: 0.9 }}
+                            transition={SPRING_PRESS}
+                            href={settings.youtubeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="YouTube"
+                            className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-[#FF0000] hover:border-[#FF0000] hover:bg-[#FF0000] hover:text-white transition-colors"
+                          >
+                            <Youtube className="h-4 w-4" />
+                          </motion.a>
                         )}
                         {settings.tiktokUrl && (
-                          <a href={settings.tiktokUrl} target="_blank" rel="noopener noreferrer">
-                            <Button variant="ghost" size="icon" className="rounded-full bg-white shadow-sm text-slate-900 hover:bg-slate-100 transition-colors">
-                              <Video className="h-5 w-5" />
-                            </Button>
-                          </a>
+                          <motion.a
+                            whileTap={reduceMotion ? undefined : { scale: 0.9 }}
+                            transition={SPRING_PRESS}
+                            href={settings.tiktokUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="TikTok"
+                            className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-800 hover:border-slate-900 hover:bg-slate-900 hover:text-white transition-colors"
+                          >
+                            <Video className="h-4 w-4" />
+                          </motion.a>
                         )}
                       </div>
-                    </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 text-[10px] font-semibold text-slate-400">
+                        <span>© {new Date().getFullYear()} {settings.siteName}</span>
+                        <Link
+                          to="/admin/login"
+                          onClick={() => setMobileMenuOpen(false)}
+                          className="inline-flex items-center gap-1 font-bold text-slate-600 hover:text-slate-950"
+                        >
+                          <Lock className="h-3 w-3" />
+                          Staff
+                        </Link>
+                      </div>
+                    </motion.div>
                   </div>
                 </SheetContent>
               </Sheet>
