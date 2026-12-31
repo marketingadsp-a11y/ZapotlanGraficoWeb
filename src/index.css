@@ -169,6 +169,34 @@
   display: none;
 }
 
+@keyframes tricolorRibbonFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.animate-tricolor-ribbon {
+  background-image: linear-gradient(
+    90deg,
+    #00AEEF 0%,
+    #FFF200 25%,
+    #ED1C24 50%,
+    #FFF200 75%,
+    #00AEEF 100%
+  );
+  background-size: 200% 100%;
+  animation: tricolorRibbonFlow 6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-tricolor-ribbon {
+    animation: none;
+  }
+}
+
 /* ==========================================================================
    Interactive 3D Magazine / Flipbook (Heyzine-like Experience)
    ========================================================================== */

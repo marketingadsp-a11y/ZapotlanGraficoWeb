@@ -96,7 +96,18 @@ function safeFormatDate(raw: any): string {
   }
 }
 
-function getSectionIcon(sectionName: string) {
+export function isVitalFitArticle(article: Pick<Article, 'categories'>): boolean {
+  const cats = Array.isArray(article.categories)
+    ? article.categories
+    : typeof article.categories === 'string'
+    ? (article.categories as string).split(',')
+    : [];
+  return cats.some(
+    (c) => typeof c === 'string' && c.trim().toLowerCase().replace(/[\s\-_]/g, '') === 'vitalfit'
+  );
+}
+
+export function getSectionIcon(sectionName: string) {
   const k = normalizeKey(sectionName);
   if (k.includes('cardio') || k.includes('hiit') || k.includes('quema')) return Activity;
   if (k.includes('pierna') || k.includes('gluteo') || k.includes('correr') || k.includes('running')) return Footprints;
@@ -112,7 +123,7 @@ function getSectionIcon(sectionName: string) {
  * 1. Explicit subcategories assigned in Admin (highest priority).
  * 2. Automatic keyword classification from title, summary & tags so videos immediately organize into sections.
  */
-function resolveArticleSections(article: Article, officialSubcatNames: string[]): string[] {
+export function resolveArticleSections(article: Article, officialSubcatNames: string[] = []): string[] {
   if (Array.isArray(article.subcategories) && article.subcategories.length > 0) {
     const cleanSubs = article.subcategories.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
     if (cleanSubs.length > 0) {

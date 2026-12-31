@@ -513,8 +513,8 @@ export default function PublicLayout({ children }: { children: React.ReactNode }
           </AnimatePresence>
         </div>
 
-        {/* Thin Zapotlán Gráfico Tricolor Brand Ribbon */}
-        <div className="h-[3px] w-full bg-gradient-to-r from-[#00AEEF] via-[#FFF200] to-[#ED1C24]" />
+        {/* Animated Zapotlán Gráfico Tricolor Brand Ribbon */}
+        <div className="h-[6px] w-full animate-tricolor-ribbon" aria-hidden="true" />
       </header>
 
       {/* Main Content */}

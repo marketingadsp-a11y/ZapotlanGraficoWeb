@@ -17,6 +17,7 @@ import { useSettings } from '@/lib/SettingsContext';
 import { dataCache } from '@/lib/dataCache';
 import Secciones from '@/components/Secciones';
 import PromoAd from '@/components/PromoAd';
+import { isVitalFitArticle, resolveArticleSections, getSectionIcon } from '@/components/VitalFitView';
 
 export default function ArticleDetail() {
   const { settings } = useSettings();
@@ -163,105 +164,183 @@ export default function ArticleDetail() {
     );
   }
 
+  const isVitalFit = isVitalFitArticle(article);
+  const vitalFitTrainingType = isVitalFit ? resolveArticleSections(article)[0] : '';
+  const VitalFitIcon = isVitalFit ? getSectionIcon(vitalFitTrainingType) : null;
+
+  const headerBlock = (
+    <div className={cn('space-y-5', isVitalFit ? 'space-y-4' : 'space-y-6')}>
+      {!isVitalFit && (
+        <div className="flex flex-wrap items-center gap-3">
+          {article.categories?.map((cat) => (
+            <Badge
+              key={cat}
+              className="bg-[#ED1C24] text-white border-none px-4 py-1 text-[10px] font-black uppercase tracking-widest"
+            >
+              {cat}
+            </Badge>
+          ))}
+        </div>
+      )}
+
+      <h1
+        className={cn(
+          'font-black leading-[1.1] tracking-tighter',
+          isVitalFit
+            ? 'text-2xl sm:text-4xl lg:text-5xl text-[#062852]'
+            : 'text-4xl sm:text-5xl lg:text-6xl text-slate-900'
+        )}
+      >
+        {article.title}
+      </h1>
+
+      {article.summary && (
+        <p
+          className={cn(
+            'font-medium text-slate-600 leading-relaxed border-l-4 pl-5',
+            isVitalFit ? 'text-base sm:text-lg border-[#F5C518]' : 'text-xl text-slate-500 border-[#FFF200] pl-6'
+          )}
+        >
+          {article.summary}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-5 sm:gap-6 py-3.5 border-y border-slate-100 text-[10px] font-black uppercase tracking-widest text-slate-400">
+        {settings.showAuthor !== false && (
+          <div className="flex items-center gap-2">
+            <div
+              className={cn(
+                'h-8 w-8 rounded-full flex items-center justify-center text-white font-black',
+                isVitalFit ? 'bg-[#004C97]' : 'bg-[#00AEEF]'
+              )}
+            >
+              {(article.author || 'Z')[0]}
+            </div>
+            <span className="text-slate-900">{article.author || 'Redacción'}</span>
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          <Calendar className={cn('h-4 w-4', isVitalFit ? 'text-[#C8102E]' : 'text-[#ED1C24]')} />
+          <span>
+            {article.createdAt && typeof (article.createdAt as any).toDate === 'function'
+              ? format((article.createdAt as any).toDate(), "d 'de' MMMM, yyyy", { locale: es })
+              : ''}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <Eye className={cn('h-4 w-4', isVitalFit ? 'text-[#004C97]' : 'text-[#00AEEF]')} />
+          <span>{article.views} vistas</span>
+        </div>
+      </div>
+    </div>
+  );
+
+  const mediaBlock = (
+    <div
+      className={cn(
+        'relative overflow-hidden bg-slate-900 transition-all duration-300',
+        isVitalFit ? 'rounded-xl shadow-lg' : 'rounded-[2.5rem] shadow-2xl',
+        article.videoUrl && article.videoAspectRatio === 'vertical'
+          ? 'aspect-[9/16] max-w-sm mx-auto w-full border border-slate-800'
+          : 'w-full'
+      )}
+    >
+      {article.videoUrl ? (
+        <div
+          className={cn(
+            'w-full h-full',
+            article.videoAspectRatio === 'vertical' ? '' : 'aspect-video'
+          )}
+        >
+          <iframe
+            title={article.title || 'Video del artículo'}
+            src={(() => {
+              const raw = article.videoUrl || '';
+              if (raw.includes('facebook.com') || raw.includes('fb.watch') || raw.includes('fb.me')) {
+                return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(raw)}&show_text=0&autoplay=true&muted=true`;
+              }
+              const ytMatch = raw.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|live\/|shorts\/))([\w-]{11})/);
+              if (ytMatch) {
+                return `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&mute=1&playsinline=1&rel=0`;
+              }
+              try {
+                const parsed = new URL(raw);
+                return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? raw : 'about:blank';
+              } catch {
+                return 'about:blank';
+              }
+            })()}
+            className="h-full w-full border-0 animate-fade-in"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowFullScreen
+          ></iframe>
+        </div>
+      ) : (
+        <img
+          src={getSafeImageUrl(article.imageUrl)}
+          alt={article.title}
+          className="w-full object-cover"
+          referrerPolicy="no-referrer"
+        />
+      )}
+    </div>
+  );
+
   return (
     <PublicLayout>
-      <div className="container mx-auto px-4 py-8 space-y-8">
+      <div className={cn('container mx-auto px-4 space-y-6', isVitalFit ? 'py-4 sm:py-6' : 'py-8 space-y-8')}>
         {/* Secciones Bar */}
         <div className="mx-auto max-w-4xl">
-          <Secciones currentCategory={article.categories?.[0] || 'General'} />
+          <Secciones currentCategory={isVitalFit ? 'VITALfit' : article.categories?.[0] || 'General'} />
         </div>
 
-        <motion.article 
+        <motion.article
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="mx-auto max-w-4xl space-y-10"
+          className={cn('mx-auto max-w-4xl', isVitalFit ? 'space-y-6' : 'space-y-10')}
         >
-          {/* Breadcrumbs & Meta */}
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center gap-3">
-              {article.categories?.map(cat => (
-                <Badge key={cat} className="bg-[#ED1C24] text-white border-none px-4 py-1 text-[10px] font-black uppercase tracking-widest">
-                  {cat}
-                </Badge>
-              ))}
-            </div>
-            
-            <h1 className="text-4xl font-black leading-[1.1] tracking-tighter sm:text-5xl lg:text-6xl text-slate-900">
-              {article.title}
-            </h1>
-
-            <p className="text-xl font-medium text-slate-500 leading-relaxed border-l-4 border-[#FFF200] pl-6">
-              {article.summary}
-            </p>
-
-            <div className="flex flex-wrap items-center gap-6 py-4 border-y border-slate-100 text-[10px] font-black uppercase tracking-widest text-slate-400">
-              {settings.showAuthor !== false && (
-                <div className="flex items-center gap-2">
-                  <div className="h-8 w-8 rounded-full bg-[#00AEEF] flex items-center justify-center text-white font-black">
-                    {(article.author || 'Z')[0]}
-                  </div>
-                  <span className="text-slate-900">{article.author || 'Redacción'}</span>
+          {isVitalFit ? (
+            <>
+              {/* Video-first VitalFIT layout: Training Type -> Video -> Title & Description */}
+              <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="flex h-[3px] w-full">
+                  <div className="flex-[2] bg-[#004C97]" />
+                  <div className="flex-1 bg-[#C8102E]" />
+                  <div className="flex-1 bg-[#F5C518]" />
                 </div>
-              )}
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-[#ED1C24]" />
-                <span>
-                  {article.createdAt && typeof (article.createdAt as any).toDate === 'function'
-                    ? format((article.createdAt as any).toDate(), "d 'de' MMMM, yyyy", { locale: es })
-                    : ''}
-                </span>
+                <div className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#004C97] text-[#F5C518]">
+                      {VitalFitIcon && <VitalFitIcon className="h-4 w-4 stroke-[2.2]" />}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[9px] font-bold uppercase tracking-[0.18em] text-slate-400 leading-none">
+                        Tipo de entrenamiento
+                      </p>
+                      <p className="mt-0.5 text-sm sm:text-base font-black uppercase tracking-tight text-[#062852] truncate">
+                        {vitalFitTrainingType}
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    to="/categoria/VITALfit"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#062852] hover:border-[#004C97] hover:text-[#004C97] transition-colors"
+                  >
+                    <ArrowLeft className="h-3 w-3" />
+                    VitalFIT
+                  </Link>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Eye className="h-4 w-4 text-[#00AEEF]" />
-                <span>{article.views} vistas</span>
-              </div>
-            </div>
-          </div>
 
-          {/* Media */}
-          <div className={cn(
-            "relative overflow-hidden rounded-[2.5rem] bg-slate-900 shadow-2xl transition-all duration-300",
-            article.videoUrl && article.videoAspectRatio === 'vertical' 
-              ? "aspect-[9/16] max-w-sm mx-auto w-full border border-slate-800" 
-              : "w-full"
-          )}>
-            {article.videoUrl ? (
-              <div className={cn(
-                "w-full h-full",
-                article.videoAspectRatio === 'vertical' ? "" : "aspect-video"
-              )}>
-                <iframe
-                  title={article.title || 'Video del artículo'}
-                  src={(() => {
-                    const raw = article.videoUrl || '';
-                    if (raw.includes('facebook.com') || raw.includes('fb.watch') || raw.includes('fb.me')) {
-                      return `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(raw)}&show_text=0&autoplay=true&muted=true`;
-                    }
-                    const ytMatch = raw.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|live\/|shorts\/))([\w-]{11})/);
-                    if (ytMatch) {
-                      return `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&mute=1&playsinline=1&rel=0`;
-                    }
-                    try {
-                      const parsed = new URL(raw);
-                      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? raw : 'about:blank';
-                    } catch {
-                      return 'about:blank';
-                    }
-                  })()}
-                  className="h-full w-full border-0 animate-fade-in"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  allowFullScreen
-                ></iframe>
-              </div>
-            ) : (
-              <img
-                src={getSafeImageUrl(article.imageUrl)}
-                alt={article.title}
-                className="w-full object-cover"
-                referrerPolicy="no-referrer"
-              />
-            )}
-          </div>
+              {mediaBlock}
+              {headerBlock}
+            </>
+          ) : (
+            <>
+              {headerBlock}
+              {mediaBlock}
+            </>
+          )}
 
           {/* Content Body */}
           <div className="grid gap-12 lg:grid-cols-[1fr_240px]">
